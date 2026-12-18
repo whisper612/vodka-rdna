@@ -1,5 +1,5 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
+//! Without a profile these default to ON; set `<FLAG>=0` or `<FLAG>=off` to
 //! disable it for A/B testing without rebuilding.
 
 use std::sync::OnceLock;
@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     *cell.get_or_init(|| {
-        let on = flag_on(std::env::var_os(var).as_deref());
+        let on = flag_on(larp_core::profile::var_os(var).as_deref());
         tracing::info!(on, "perf: {label} ({var})");
         on
     })

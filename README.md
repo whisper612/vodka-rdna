@@ -66,7 +66,18 @@ The short name `smooth` also works. The profile supplies these defaults only for
 | Textures | `LARP_MIP_EARLY`, `LARP_MIP_BURST`, `LARP_MIP_REUSE`, `LARP_MIP_TAIL` |
 | Presentation | `LARP_FG_PACING=adaptive` on the supported manual FSR 2× path |
 
-This does not change the resolution, FPS cap, memory budget, frame generation switch or proxy selection. Existing memory and device checks still apply. The proxy path does not use adaptive pacing. Preparing more textures can raise memory usage. Compare the same scene for stutter and rendering changes.
+**Extra defaults in this fork** apply to both names of the profile.
+
+| Area | Defaults | Effect |
+| --- | --- | --- |
+| Output | `LARP_RESOLUTION=2560x1440` | Selects 1440p over the saved resolution. Set `LARP_RESOLUTION=1920x1080` for 1080p. |
+| Upscaling | `LARP_DEFER_UPSCALER_RESET=1` | F10 saves changes to the upscaler and render scale for the next launch. Set this to `0` for immediate changes. |
+| Frame generation | `LARP_FSR_FG_PROXY=0`, `LARP_FG_PAUSE_SPEED=0` | Uses manual FSR presentation and disables the speed cutoff. Vehicles can leave more visible trails. |
+| Textures | `LARP_KEPT_MIPS_MB=768` | Allows up to 768 MiB of retained texture mips. Lower this on memory-constrained cards. |
+| Upload memory | `LARP_HEAP_GROW_ONE=1`, `LARP_UPLOAD_HEAP_RETAIN=1` | Keeps the existing defaults for heap growth and the bounded upload reserve. |
+| Disk cache | `LARP_CACHE_PACK=0` | Stores shaders and pipeline blobs in individual files. |
+
+Keep `LARP_DATA_DIR`, `LARP_CACHE_DIR` and `LARP_FSR_PATH` local to each installation. The FPS cap, upscaling quality and frame generation switch stay independent. The usual device and memory checks still apply. The proxy path does not use adaptive pacing.
 
 **Individual settings win.** For example, add `$env:LARP_MIP_TAIL = '0'` to disable just mip borrowing, or `$env:LARP_FG_PACING = 'default'` to keep the original scheduler. In this profile `LARP_UPLOAD_PREWARM=0` skips startup prewarming even with adaptive refill enabled. Removing an override restores the profile value.
 
@@ -94,7 +105,7 @@ No frame took longer than 30 ms in any round. These figures are not comparable w
 
 Set `LARP_MIP_REUSE=1` before launch to favor recently reused mip sets within each eviction tier. The runner tracks up to 32,768 recent evictions by key for a 120-frame reuse window. Protected sets share at most half the existing kept-texture budget. They can still be evicted. Set it to `0` and restart to restore the default ordering.
 
-`LARP_KEPT_MIPS_MB` overrides the kept-texture ceiling in MiB. Without an override, the ceiling is 1/24 of the memory target, clamped to 128–512 MiB. A value of `0` leaves no room for idle mip sets. Increasing the ceiling can reduce reloads at the cost of more GPU memory. The separate `LARP_CACHE_PACK` switch controls disk storage for shaders and pipeline blobs (packed by default, individual files with `0`).
+`LARP_KEPT_MIPS_MB` overrides the kept-texture ceiling in MiB. Without a profile or override, the ceiling is 1/24 of the memory target, clamped to 128–512 MiB. A value of `0` leaves no room for idle mip sets. Increasing the ceiling can reduce reloads at the cost of more GPU memory. The separate `LARP_CACHE_PACK` switch controls disk storage for shaders and pipeline blobs (packed without the profile, individual files with `0`).
 
 ## What was wrong on AMD, and what changed
 
@@ -208,7 +219,7 @@ The original manual FSR scheduler has a separate option, `$env:LARP_FG_PACE_MADE
 
 The base frame cap applies before frame generation. For example, set `$env:LARP_FRAME_RATE = '45'` before launch. An explicit `play.ps1 -FrameRate` takes precedence. F10 offers 20–60 FPS in steps of five. The chosen cap persists after the live override expires. Select the title's own rate to clear it.
 
-With manual FSR frame generation, `LARP_FG_PAUSE_SPEED` sets the camera speed at which generation pauses (default 10 m/s). Generation resumes after 30 frames below 70% of the threshold. Set it to `0` or `off` to keep generating at speed. This can make trails behind vehicles more visible. The setting is independent of the frame cap. On AMD, the default is to request the FSR swap chain proxy. Use `LARP_FSR_FG_PROXY=0` for the manual path described below.
+With manual FSR frame generation, `LARP_FG_PAUSE_SPEED` sets the camera speed at which generation pauses (10 m/s without the profile). Generation resumes after 30 frames below 70% of the threshold. Set it to `0` or `off` to keep generating at speed. This can make trails behind vehicles more visible. The setting is independent of the frame cap. On AMD, the runner requests the FSR swap chain proxy by default outside this profile. Use `LARP_FSR_FG_PROXY=0` for the manual path described below.
 
 ### Adaptive pacing for manual FSR 2× (experimental)
 

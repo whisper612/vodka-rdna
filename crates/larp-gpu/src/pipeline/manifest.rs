@@ -635,12 +635,28 @@ fn affects_blobs(key: &OsStr) -> bool {
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
 
-/// Those of `vars` that [`affects_blobs`], sorted by name and value.
+/// Effective inputs to the pipeline cache, including profile values that
+/// used to be supplied explicitly by the launcher.
 fn blob_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut env: Vec<_> = vars
-        .filter(|(key, _)| affects_blobs(key))
-        .map(|(key, value)| (key.as_encoded_bytes().to_vec(), value.as_encoded_bytes().to_vec()))
-        .collect();
+    let mut env = Vec::new();
+    let mut smooth = false;
+    for (key, value) in vars {
+        if key.as_encoded_bytes().eq_ignore_ascii_case(b"LARP_PERF_PROFILE") {
+            smooth = value.to_str().is_some_and(larp_core::profile::is_smooth);
+        }
+        if affects_blobs(&key) {
+            env.push((key.as_encoded_bytes().to_vec(), value.as_encoded_bytes().to_vec()));
+        }
+    }
+    if smooth {
+        for &(key, value) in larp_core::profile::SMOOTH_DEFAULTS {
+            if affects_blobs(OsStr::new(key))
+                && !env.iter().any(|(k, _)| k.eq_ignore_ascii_case(key.as_bytes()))
+            {
+                env.push((key.as_bytes().to_vec(), value.as_bytes().to_vec()));
+            }
+        }
+    }
     env.sort();
     env
 }
@@ -734,6 +750,32 @@ mod tests {
                 assert!(blob_env(env).is_empty(), "{knob}={value}");
             }
         }
+    }
+
+    #[test]
+    fn smooth_matches_the_explicit_launcher_variables() {
+        let explicit = [
+            ("LARP_PERF_PROFILE", "smooth-criminal"),
+            ("LARP_CACHE_PACK", "0"),
+            ("LARP_DEFER_UPSCALER_RESET", "1"),
+            ("LARP_FG_PAUSE_SPEED", "0"),
+            ("LARP_FSR_FG_PROXY", "0"),
+            ("LARP_HEAP_GROW_ONE", "1"),
+            ("LARP_KEPT_MIPS_MB", "768"),
+            ("LARP_RESOLUTION", "2560x1440"),
+            ("LARP_UPLOAD_HEAP_RETAIN", "1"),
+        ];
+        let inputs = |vars: &[(&str, &str)]| blob_env(vars.iter().map(|&(k, v)| (k.into(), v.into())));
+        let preset = inputs(&explicit[..1]);
+        assert_eq!(preset, inputs(&explicit));
+        assert_eq!(preset, inputs(&explicit[1..]));
+        assert_eq!(preset, inputs(&[("LARP_PERF_PROFILE", " Smooth ")]));
+        assert_ne!(preset, inputs(&[]));
+        let custom = inputs(&[("LARP_RESOLUTION", "1920x1080"), explicit[0]]);
+        let mut expected = explicit;
+        expected[7].1 = "1920x1080";
+        assert_eq!(custom, inputs(&expected[1..]));
+        assert_ne!(custom, preset);
     }
 
     fn name(n: u8) -> [u8; 16] {

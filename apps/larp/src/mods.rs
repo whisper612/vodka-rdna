@@ -248,7 +248,7 @@ pub fn ultrawide_ui_plane(w: u32, h: u32) -> Option<(u32, u32)> {
 /// [`larp_ultrawide`]'s any-resolution patches, which this then starts
 /// with that size whatever the Ultrawide toggle says.
 fn unlisted_resolution() -> Option<(u32, u32)> {
-    let text = std::env::var("LARP_RESOLUTION").ok()?;
+    let text = larp_core::profile::var("LARP_RESOLUTION").ok()?;
     let (w, h) = larp_game::settings::output_choice(&text)?;
     (!larp_game::settings::title_lists(w, h)).then_some((w, h))
 }

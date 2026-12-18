@@ -11,6 +11,7 @@ pub mod cpu;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod profile;
 pub mod switch;
 
 pub use config::Config;

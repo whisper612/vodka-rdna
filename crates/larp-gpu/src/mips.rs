@@ -2252,7 +2252,7 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("LARP_KEPT_MIPS_MB")
+        larp_core::profile::var("LARP_KEPT_MIPS_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .and_then(|mb| mb.checked_shl(20))

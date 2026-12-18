@@ -25,10 +25,7 @@ pub(crate) struct Settings {
 }
 
 fn resolve(mut read: impl FnMut(&str) -> Result<String, VarError>) -> Settings {
-    let smooth = read("LARP_PERF_PROFILE").is_ok_and(|s| {
-        let s = s.trim();
-        s.eq_ignore_ascii_case("smooth-criminal") || s.eq_ignore_ascii_case("smooth")
-    });
+    let smooth = read("LARP_PERF_PROFILE").is_ok_and(|s| larp_core::profile::is_smooth(&s));
     // Only missing variables inherit the profile. Keep the existing parsers:
     // Upload trims whitespace, the mip, slot and first-send switches require
     // exactly "1", and the pacing mode is a word.

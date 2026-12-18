@@ -322,7 +322,7 @@ const SWAP_CHAIN_VERSION: u32 = 4 << 22;
 /// unset: on for AMD hosts so FSR FG presents and paces through AMD's native proxy).
 pub(crate) fn proxy_asked() -> bool {
     static ASKED: OnceLock<Option<bool>> = OnceLock::new();
-    let asked = *ASKED.get_or_init(|| match std::env::var("LARP_FSR_FG_PROXY").ok().as_deref().map(str::trim) {
+    let asked = *ASKED.get_or_init(|| match larp_core::profile::var("LARP_FSR_FG_PROXY").ok().as_deref().map(str::trim) {
         Some("1" | "on" | "true") => Some(true),
         Some("0" | "off" | "false") => Some(false),
         _ => None,

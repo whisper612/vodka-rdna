@@ -30,7 +30,7 @@ const GAP: Duration = Duration::from_millis(500);
 pub(crate) fn threshold() -> Option<f32> {
     static THRESHOLD: OnceLock<Option<f32>> = OnceLock::new();
     *THRESHOLD.get_or_init(|| {
-        let asked = std::env::var("LARP_FG_PAUSE_SPEED").unwrap_or_default();
+        let asked = larp_core::profile::var("LARP_FG_PAUSE_SPEED").unwrap_or_default();
         let t = parse(&asked);
         match t {
             Some(t) => tracing::info!(

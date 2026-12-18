@@ -273,7 +273,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         return Some((format!("{w}x{h}"), size(w, h)));
     }
     let var = s.env?;
-    let text = std::env::var(var).ok()?;
+    let text = larp_core::profile::var(var).ok()?;
     let value = match s.target {
         Target::UpscalerScale => text
             .trim()

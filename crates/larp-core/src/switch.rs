@@ -9,12 +9,12 @@
 
 use std::ffi::OsStr;
 
-/// Read the switch `name` from the environment: off when unset or an off
+/// Read the switch `name` with profile defaults: off when unset or an off
 /// word, on for an on word, and on with a warning for any other value. Each
 /// call reads the variable again and warns again, so a caller that needs a
 /// fixed answer caches it.
 pub fn on(name: &str) -> bool {
-    value_on(name, std::env::var_os(name).as_deref())
+    value_on(name, crate::profile::var_os(name).as_deref())
 }
 
 /// Read a switch from a value already read, as [`on`] does; `name` is only
