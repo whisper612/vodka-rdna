@@ -1,0 +1,93 @@
+name: Build portable runner
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'whisper612/vodka-rdna-smooth-criminal' && github.ref == 'refs/heads/master' && github.actor == 'whisper612'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Vodka-RDNA from this commit
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:DXC = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\dxc.exe' -File |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (!$env:DXC) { throw 'Windows SDK DXC was not found' }
+          rustup toolchain install
+          if ($LASTEXITCODE) { throw 'Toolchain setup failed' }
+          rustc --version
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          $env:VODKA_BUILD_ID = $env:GITHUB_SHA.Substring(0,12) + '-' + [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
+          "VODKA_BUILD_ID=$env:VODKA_BUILD_ID" >> $env:GITHUB_ENV
+          cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { throw 'Cargo build failed' }
+      - name: Prepare Windows x64 files
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.6.1.zip'
+          Invoke-WebRequest 'https://github.com/skuza-oss/vodka/releases/download/v0.6.1/vodka-win64.zip' -OutFile $zip
+          & ./.github/scripts/Pack-Portable.ps1 -Repository $env:GITHUB_WORKSPACE -Output "$env:RUNNER_TEMP/portable" -Commit $env:GITHUB_SHA -BuildId $env:VODKA_BUILD_ID -ShaderArchive $zip
+      - name: Store verified build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-win-x64-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/portable/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.actor == 'whisper612' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: smooth-criminal-stable
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portable-win-x64-${{ github.sha }}-${{ github.run_id }}
+          path: release
+      - name: Publish only a complete build of the current master
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat commit.txt)" = "$GITHUB_SHA"
+          sha256sum --strict --check SHA256SUMS.txt
+          for file in vodka.exe shader-replace.zip runtimes.json commit.txt SHA256SUMS.txt Runner-LICENSE.txt Shaders-LICENSE.txt; do
+            test -s "$file" && test ! -L "$file" || exit 1
+          done
+          head=$(gh api "repos/$GH_REPO/commits/master" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer push superseded this build."
+            exit 0
+          fi
+          tag="portable-$GITHUB_SHA"
+          existing=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+          if [[ "$existing" == false ]]; then echo "Release already published"; exit 0; fi
+          if [[ -n "$existing" ]]; then echo "An unfinished draft needs review"; exit 1; fi
+          gh release create "$tag" --target "$GITHUB_SHA" --latest \
+            --title "Smooth Criminal · ${GITHUB_SHA:0:12}" \
+            --notes "Windows x64. Runner sources https://github.com/$GH_REPO/tree/$GITHUB_SHA and shader sources https://github.com/skuza-oss/vodka/tree/v0.6.1. See attached licenses." \
+            vodka.exe shader-replace.zip runtimes.json commit.txt SHA256SUMS.txt Runner-LICENSE.txt Shaders-LICENSE.txt
+
