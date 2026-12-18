@@ -89,6 +89,19 @@ For GPU hangs around indirect lighting work, set `$env:LARP_GUARD_RT_DISPATCH = 
 
 For hangs inside indirect mesh draws (seen on RX 7900 XT), set `$env:LARP_GUARD_MESH_INDIRECT = '1'` before launch. Indirect mesh draws then go through the same clamp: a record over 65,535 groups runs empty and y and z are cut to 1. Check the log for `indirect mesh guard recorded`. Off by default.
 
+### Preparing texture uploads
+
+These two switches act at different stages. Both default to off and can be tested independently. Set a variable to `1` before launch. Unset it or set it to `0` and restart to turn it off.
+
+- **Resource creation** — `LARP_MIP_BURST` lets the existing worker prepare more single-sample, non-array 2D textures up to 256 × 256 pixels. The normal limit is 512 prepared textures awaiting processing. After leaving 256 MiB free below the allocator's target, each additional 512 KiB permits one more texture, up to 2,048 total. Unknown headroom keeps the original limit. The input queue and allocator checks stay unchanged. `LARP_GROW_COUNTS_COPIES` includes copies admitted since the last memory sample by default. Setting it to `0` omits those copies from the growth estimate.
+- **Command recording** — `LARP_MIP_EARLY` lets a helper record independent uploads among the first 256 operations in a batch. It requires at least 32 eligible uploads and handles at most 4,096 copy regions. If the result is late or a dependency changes, the submitting thread uses the ordinary path without waiting for the helper.
+
+### Reusing lower-resolution mip levels
+
+Set `LARP_MIP_TAIL=1` before launch to let the first request for a whole texture reuse the coarser levels of a compatible texture with one extra level of detail. An exact match takes priority. The donor must have a completed direct upload, a single plane and sample, and a non-array 2D layout. The view hides the extra level.
+
+The full size of each borrowed texture counts once against the limit until its last user releases it. The limit is the smaller of 128 MiB and one quarter of the kept-texture budget. Borrowing requires at least 256 MiB of known headroom. It works with `LARP_MIP_BURST=0`. In diagnostics builds, `LARP_KEPT_CHECK=1` bypasses borrowing. To compare texture quality with the default path, unset `LARP_MIP_TAIL` or set it to `0`, restart, and repeat the same camera movement.
+
 ## Requirements
 
 - **An AMD Radeon card** with Direct3D 12, Shader Model 6.6 and hardware ray tracing. Tested on an RX 7900 XTX only. On NVIDIA, use [VODKA](https://github.com/skuza-oss/vodka) itself.
