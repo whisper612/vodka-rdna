@@ -87,6 +87,7 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - at most 8 pipeline workers, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
+- **Descriptor slot returns** (optional). Set `LARP_SLOT_PACE=1` before launch to return eligible slots in batches of up to 64. Normal calls share a soft 2 ms budget per frame. A long callback can exceed it. With 32,768 queued slots or a wait of five frames, later calls can process additional batches. This can keep textures alive longer. Unset the variable or use `0` and restart to restore the default. This switch is independent of frame generation.
 - **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PIPELINE_TRACE`, `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
 
 ### Testing indirect lighting dispatches
@@ -177,6 +178,10 @@ FSR is also available for both upscaler and frame generator (`frame_generator = 
 Frame-start pacing is on by default. Set `$env:LARP_EVEN_PACING = '0'` before launch to disable it. The selected cap stays in effect.
 
 The original manual FSR scheduler has a separate option, `$env:LARP_FG_PACE_MADE = '1'` (off by default). It checks the first generated frame's GPU fence before scheduling the original frame. A late fence can delay the second presentation, so compare latency and displayed frame times as well as FPS.
+
+The base frame cap applies before frame generation. For example, set `$env:LARP_FRAME_RATE = '45'` before launch. An explicit `play.ps1 -FrameRate` takes precedence. F10 offers 20–60 FPS in steps of five. The chosen cap persists after the live override expires. Select the title's own rate to clear it.
+
+With manual FSR frame generation, `LARP_FG_PAUSE_SPEED` sets the camera speed at which generation pauses (default 10 m/s). Generation resumes after 30 frames below 70% of the threshold. Set it to `0` or `off` to keep generating at speed. This can make trails behind vehicles more visible. The setting is independent of the frame cap. On AMD, the default is to request the FSR swap chain proxy. Use `LARP_FSR_FG_PROXY=0` for the manual path described below.
 
 ### Adaptive pacing for manual FSR 2× (experimental)
 
