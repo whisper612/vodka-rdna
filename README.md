@@ -198,6 +198,21 @@ The adaptive queue requires the native swap chain with AMD's proxy, XeSS FG and 
 
 The queue is selected when the swap chain is created. It also owns back-buffer copies in menus and while FG is switched off in-game. Restart with the default pacing mode to restore the original queue.
 
+### Buffer uploads and startup memory
+
+Set these environment variables **before** starting the runner. Restart after each change. The switches below default to off. Use `1` to opt in and remove the variable or set it to `0` to turn it off, subject to the prewarm rule below.
+
+| Variable | What changes |
+| --- | --- |
+| `LARP_FIRST_SEND_RETRY` | If the first upload of a buffer finds the queue busy, release the buffer table before waiting and look up the entry again. After two retries the caller waits with the original locking order. This works independently of the heap settings. |
+| `LARP_UPLOAD_PREWARM` | While pipelines are starting up, a background worker can create up to seven extra upload heaps if memory permits. This trades startup memory for fewer allocations during play. |
+| `LARP_UPLOAD_ADAPTIVE` | Refill the upload pool using recent demand and the size of contiguous free ranges. This also enables prewarming, even with `LARP_UPLOAD_PREWARM=0`. |
+| `LARP_UPLOAD_CHUNKED` | With adaptive refill, allocate speculative capacity in 32 MiB chunks. |
+| `LARP_UPLOAD_EXACT_MAX` | With adaptive refill, a 32 MiB request that misses after startup grows the pool by just 32 MiB. Smaller requests keep their usual sizing. |
+| `LARP_UPLOAD_LARGE_RETAIN` | With adaptive refill, retire smaller idle heaps first. When there is room, keep two large spares and allow a third during warm-up or for 30 seconds after a burst. Memory pressure can release them. |
+
+Prewarming and adaptive refill need two default-on policies. `LARP_HEAP_GROW_ONE` serializes heap creation per type and allows background growth. `LARP_UPLOAD_HEAP_RETAIN` keeps a bounded pool of idle upload heaps. Setting either to `0` disables both prewarming and adaptive refill. To test prewarming alone, set `$env:LARP_UPLOAD_PREWARM = '1'` in a fresh PowerShell session with adaptive refill off. To skip prewarming, turn off both prewarming and adaptive refill.
+
 ### PC Setup
 
 The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
