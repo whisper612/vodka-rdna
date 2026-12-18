@@ -24,6 +24,7 @@ use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 
 mod cardwait;
+mod fence_wait;
 pub(crate) mod mip_early;
 mod sweepfree;
 pub(crate) mod sendprep;
@@ -6447,6 +6448,11 @@ fn relay_worker() {
                     .collect();
                 // SAFETY: plain queries.
                 let completed = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
+                if completed.contains(&u64::MAX) {
+                    // Removal marks all fence values complete. Never land those copies.
+                    drop(line);
+                    fail(format_args!("device removed before landing relay flights"));
+                }
                 let n = landable(&fences, completed);
                 if n == 0 {
                     // The first thing is a flight the card has not run.
@@ -6468,15 +6474,7 @@ fn relay_worker() {
             Ok(items) => host.relay_land(items, &mut fetch),
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
-                // SAFETY: the flight's queue's fence and this thread's event.
-                let waited = unsafe {
-                    host.fences[queue].SetEventOnCompletion(target, event).map(|()| {
-                        wait_card(event, "the relay");
-                    })
-                };
-                if waited.is_err() {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
+                fence_wait::after_signal(&host.device, &host.fences[queue], target, event, queue, "the relay");
                 RELAY_STATS[2].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
         }
@@ -9183,11 +9181,16 @@ impl Host {
                 list.Close()?;
                 let graphics = &self.queues[crate::queues::GRAPHICS];
                 crate::residency::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
-                graphics.Signal(fence, sent)?;
+                // The copy is live. Returning None now would drop its buffer and
+                // allow the next reader to reset an allocator still in use.
+                if let Err(e) = graphics.Signal(fence, sent) {
+                    fail(format_args!("could not signal mip readback fence {sent} ({e})"));
+                }
                 self.card_sent(crate::queues::GRAPHICS);
-                fence.SetEventOnCompletion(sent, event)?;
                 let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
-                wait_card(event, "a mip level read back");
+                fence_wait::after_signal(
+                    &self.device, fence, sent, event, crate::queues::GRAPHICS, "a mip level read back",
+                );
                 Ok(())
             })()
         };
@@ -9341,9 +9344,10 @@ impl Host {
                 let after = *order;
                 drop(order);
                 self.card_sent(crate::queues::GRAPHICS);
-                fence.SetEventOnCompletion(sent, event)?;
                 let waiting = larp_tracy::zone!("wait: the card (card copies fetched)");
-                wait_card(event, "card copies fetched");
+                fence_wait::after_signal(
+                    &self.device, &fence, sent, event, crate::queues::GRAPHICS, "card copies fetched",
+                );
                 drop(waiting);
                 Ok(after)
             })()

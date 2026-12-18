@@ -22,7 +22,7 @@ pub(super) fn mode() -> Mode {
     )
 }
 
-fn bound() -> Option<Duration> {
+pub(super) fn bound() -> Option<Duration> {
     static SECONDS: OnceLock<u64> = OnceLock::new();
     let seconds = *SECONDS.get_or_init(|| {
         std::env::var("LARP_CARD_WAIT_BOUND_S")
