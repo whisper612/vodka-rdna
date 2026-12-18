@@ -4439,6 +4439,8 @@ struct Sends {
     staging: crate::staging::Staging,
 }
 
+pub(crate) mod first_retry;
+
 static OWNED_SENDS: Mutex<Sends> = Mutex::new(Sends {
     sends: Vec::new(),
     staging: crate::staging::Staging::new("upload memory of buffer objects and taken buffers", crate::bufobj::upload_memory),
@@ -4487,15 +4489,14 @@ pub(crate) static OWNED_UPLOADS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 
 /// change: locks of their own, under which nothing else is taken), the
 /// read of title memory (it does not wait for a change of the mapping,
 /// `crate::safecopy::read`), and the counts' and checks' own locks. Its
-/// cost: the table's write lock, which every recording thread's
-/// find waits for, is held while this waits for an upload under way on
-/// another thread (a cut and a read of title memory), at a copy's first use
-/// only; this copy's own bytes are read with the table let go.
+/// cost is bounded in the retry path by giving up the table on a busy
+/// queue before this function. At the retry limit we use the original
+/// blocking acquisition for progress. Copy bytes are read after unlock.
 fn first_sends(
+    mut sends: std::sync::MutexGuard<'static, Sends>,
     len: u64,
     made: &mut Option<crate::staging::Made>,
 ) -> Result<(std::sync::MutexGuard<'static, Sends>, crate::staging::Piece), crate::staging::Want> {
-    let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
     let piece = sends.staging.cut_from(len, made)?;
     OWNED_WAITING.store(true, Ordering::Release);
     Ok((sends, piece))
@@ -5286,6 +5287,7 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
         // Whether no upload memory could be made for its first upload: it
         // is stored without one.
         let mut no_memory = false;
+        let mut first_retries = 0u8;
         // Stored under the write lock, the entry found again.
         loop {
             let mut map = buffers_mut();
@@ -5315,7 +5317,15 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             // ([`first_sends`]).
             let first = copy.uploaded.is_some() || (entry.taken && entry.upload && copy.taken);
             let sends = if first && !no_memory {
-                match first_sends(copy.len, &mut upload) {
+                let Some(guard) = first_retry::acquire(&OWNED_SENDS, first_retries) else {
+                    // Nothing published or cut. A different writer can win
+                    // while we wait. Revalidate holding, seen and shadow
+                    // before deciding whether a first upload is still due.
+                    first_retries += 1;
+                    first_retry::wait(map, &OWNED_SENDS);
+                    continue;
+                };
+                match first_sends(guard, copy.len, &mut upload) {
                     Ok(sends) => Some(sends),
                     Err(want) => {
                         // Nothing stored: both locks let go while it is made.
