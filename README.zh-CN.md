@@ -44,6 +44,8 @@
 
 超分辨率、帧生成等设置在游戏内 **F10** 菜单和 `settings.ini` 里。AMD 显卡请用 FSR；DLSS 相关选项需要 NVIDIA 显卡。启动器和 `play.ps1` 共用同一个位置：存档和设置在 `%APPDATA%\app.vglalala.vodka-rdna\data`（如果游戏 exe 旁边有 `data` 文件夹，则用那个），缓存在 `%APPDATA%\app.vglalala.vodka-rdna\cache`。
 
+直接运行 `vodka.exe` 时，可用 `.\vodka.exe config` 查看实际路径。用 `LARP_DATA_DIR` 指定存档和设置目录，用 `LARP_CACHE_DIR` 指定缓存目录。请将两者分开放在源码目录之外，以免清理缓存时误删存档。将 `LARP_FSR_PATH` 指向包含 `amd_fidelityfx_loader_dx12.dll` 的文件夹，用 `LARP_RESOLUTION` 指定输出分辨率，例如 `2560x1440`。
+
 **遇到问题**：请到 [Issues](https://github.com/VGLALALA/vodka-rdna/issues) 反馈，附上显卡型号、驱动版本和该 `data` 文件夹里游戏目录下的 `crashes.log`。
 
 ### 基础帧率与帧调度

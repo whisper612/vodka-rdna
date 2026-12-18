@@ -143,6 +143,8 @@ $env:LARP_FRAME_RATE = '60'
 .\vodka.exe run 'F:\Games\Xbox Series Title\title.exe' --execute --console series-s
 ```
 
+For a direct launch, point `LARP_FSR_PATH` at the folder containing `amd_fidelityfx_loader_dx12.dll`. Set `LARP_RESOLUTION` to the output size, such as `2560x1440`. Keep the data and cache directories separate so clearing the cache preserves saves and settings.
+
 Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
 
 ### Selecting the FSR frame generation provider
