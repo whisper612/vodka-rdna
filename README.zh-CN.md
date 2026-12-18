@@ -20,6 +20,8 @@
 
 ## 快速开始
 
+> **首次启动要开哪些性能选项？** 先用默认设置。使用启动器时，无需额外设置 `LARP_*` 性能调优变量。选好分辨率和帧率上限，再按 **F10** 设置 FSR。如果能稳定复现卡顿，每次只改一个可选设置，重启后在同一场景对比。
+
 1. **下载**：在[发布页](https://github.com/VGLALALA/vodka-rdna/releases)下载最新的 `vodka-rdna-win64.zip`，解压到一个单独的文件夹，不要放进游戏文件夹。想校验下载，可以把 `Get-FileHash -Algorithm SHA256 .\vodka-rdna-win64.zip` 的结果和同一发布里的 `SHA256SUMS.txt` 对比。
 2. **更新 AMD 显卡驱动**（Adrenalin），如果驱动比较旧。
 3. **运行 `vodka-launcher.exe`**，选择游戏文件夹，让它下载运行时，然后点击 **Play**。请用 FSR，不要选 DLSS。或者用命令行：**在解压出的文件夹里打开 PowerShell**（按住 Shift 右键点击文件夹，选"在此处打开 PowerShell 窗口"），运行下面的命令，把路径换成你自己的游戏文件夹：

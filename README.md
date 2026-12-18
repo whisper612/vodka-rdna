@@ -20,6 +20,8 @@
 
 ## Quick start
 
+> **Which performance switches should I enable?** Start with the defaults. The launcher needs no extra `LARP_*` tuning variables. Choose your resolution and frame cap, then use **F10** for FSR. If you have a repeatable stutter, try one optional setting at a time and compare the same scene after restarting.
+
 1. **Download** `vodka-rdna-win64.zip` from the [newest release](https://github.com/VGLALALA/vodka-rdna/releases) and extract it to a folder of its own, outside your game folder. To check the download, compare `Get-FileHash -Algorithm SHA256 .\vodka-rdna-win64.zip` with `SHA256SUMS.txt` from the same release.
 2. **Update your AMD driver** (Adrenalin) if it is old.
 3. **Start `vodka-launcher.exe`**, point it to your game folder, let it fetch the runtimes, and press **Play**. Use FSR, not the DLSS options. Or, from the command line instead: **open PowerShell in the extracted folder** (Shift + right-click the folder, "Open PowerShell window here") and run, with your own game folder:
