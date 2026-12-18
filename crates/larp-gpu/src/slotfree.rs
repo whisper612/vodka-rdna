@@ -238,6 +238,7 @@ pub(crate) fn send() {
 
 fn drain(push: usize, insert: Option<u64>) {
     let paced = pace::enabled();
+    let mut owner = pace::DrainGuard::new(&QUEUE);
     let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let frame = crate::frame::current();
     if let Some(slot) = insert {
@@ -257,7 +258,7 @@ fn drain(push: usize, insert: Option<u64>) {
     let depth = q.entries.len();
     let age = frame.saturating_sub(q.entries[0].frame);
     let permit = if paced {
-        q.pace.claim(frame, depth, age)
+        owner.claim(&mut q.pace, frame, depth, age)
     } else {
         pace::Permit::Unlimited
     };
@@ -283,7 +284,7 @@ fn drain(push: usize, insert: Option<u64>) {
         // A free may assist with one chunk. Never run an unbounded catch-up
         // inside a single submission, even when the oldest slot is overdue.
         let again = more && insert.is_none() && permit == pace::Permit::Normal;
-        if !q.pace.charge(cost, again) {
+        if !owner.charge(&mut q.pace, cost, again) {
             break;
         }
     }

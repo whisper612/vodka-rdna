@@ -112,7 +112,7 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - at most 8 pipeline workers, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
-- **Descriptor slot returns** (optional). Set `LARP_SLOT_PACE=1` before launch to return eligible slots in batches of up to 64. Normal calls share a soft 2 ms budget per frame. A long callback can exceed it. With 32,768 queued slots or a wait of five frames, later calls can process additional batches. This can keep textures alive longer. Use `0` and restart to restore the default. This switch is independent of frame generation.
+- **Descriptor slot returns** (optional). Set `LARP_SLOT_PACE=1` before launch to return eligible slots in batches of up to 64. Normal calls share a soft 2 ms budget per frame. A long callback can exceed it. If the frame counter stops, the next eligible call at least 50 ms after exhaustion gets a fresh budget. This does not bypass frame stamps or GPU completion checks. With 32,768 queued slots or a wait of five frames, later calls can process additional batches. This can keep textures alive longer. Use `0` and restart to restore the default. This switch is independent of frame generation.
 - **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PIPELINE_TRACE`, `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
 
 ### Testing indirect lighting dispatches

@@ -3853,6 +3853,96 @@ pub(crate) fn line(frames: f64) {
 }
 
 #[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    // Run this one test in a fresh process with LARP_MIP_TAIL=1. It uses
+    // the real store, registry and D3D12 allocation, but never samples pixels.
+    #[test]
+    #[ignore = "requires an isolated D3D12 host, 256 MiB headroom and LARP_MIP_TAIL=1"]
+    fn borrow_promote_and_release_on_d3d12() {
+        assert!(tail_enabled() && !kept_check(), "enable mip tail borrowing without kept checks");
+        // 256 x 256 RGBA8, one slice, nine mips. The donor starts at mip 1
+        // so that resource offsets differ from the absolute mip numbers.
+        let key = [3, 0, 0, 0, 256, 0, 256, (9 << 16) | 1, 28, 1, 0, 0, 0, 0];
+        let name = Name { path: 7, index: 3, first: 1 };
+        let request = Name { first: 2, ..name };
+        let range = Range {
+            kind: Kind::Whole, texinfo: 0, class: 0, desc: key, first: request.first,
+            size: 0, cpu_read: false, shifted: false,
+            content: Some(Content { path: name.path, index: name.index }),
+        };
+        let shape = crate::texevents::handle_shape(&key, name.first).unwrap();
+        let donor = Hosted::for_handle(&shape).expect("D3D12 host");
+        donor.texture(crate::texevents::Maker::Drain).expect("allocate the donor");
+        let bytes = donor.bytes().unwrap();
+        assert!(bytes > 0 && bytes <= 128 << 20);
+        // Model a completed direct upload. There is no GPU copy in flight.
+        donor.set_sent(1);
+        assert!(donor.ready() && donor.settled());
+        assert!(crate::cardmem::growth_room().is_some_and(|room| room >= 256 << 20));
+        with_mips(|m| {
+            let store = &mut m.store;
+            assert!(store.by_name.is_empty());
+            store.limit = 512 << 20;
+            store.looked = Some(crate::frame::current());
+            // A copy-derived entry could have missed its source at drain.
+            // Even when settled, it must not be lent or charged.
+            assert!(store.enter(name, key, &donor, None, false));
+            store.release(name, &donor);
+            assert!(store.tail(request, &key).is_none());
+            assert_eq!(store.tail_bytes, 0);
+            assert_eq!(store.by_name[&name].users, 0);
+            assert!(store.enter(name, key, &donor, None, true));
+            store.release(name, &donor);
+            assert_eq!(store.kept_bytes, bytes);
+        });
+
+        let check = |users, charge| with_mips(|m| {
+            let store = &m.store;
+            assert_eq!(store.by_name.len(), 1);
+            let entry = &store.by_name[&name];
+            assert_eq!(entry.users, users);
+            assert_eq!(entry.tail_charge, charge);
+            assert_eq!(store.tail_bytes, charge);
+            assert_eq!(store.kept_bytes, if users == 0 { bytes } else { 0 });
+        });
+        let show = |handle, first| {
+            assert!(!wants_reads(handle));
+            issued(handle);
+            with_mips(|m| {
+                let r = record(m, handle).unwrap();
+                assert_eq!(r.shown_name, Some(name));
+                let (level, view, physical) = r.shown.as_ref().unwrap();
+                assert!(Arc::ptr_eq(physical, &donor));
+                assert_eq!(*level, first);
+                assert_eq!(view.levels(), (name.first, first));
+                assert_eq!(subresource(view, physical, 1, 0), (first == 1).then_some(0));
+                assert_eq!(subresource(view, physical, 2, 0), Some(1));
+            });
+            let (ops, _) = OPS.lock().unwrap().take();
+            assert!(matches!(ops.as_slice(), [Op::Shows { handle: h, hosted }]
+                if *h == handle && Arc::ptr_eq(hosted, &donor)));
+        };
+
+        let a = hand_out(&range);
+        show(a, 2);
+        check(1, bytes);
+        let b = hand_out(&range);
+        show(b, 2);
+        check(2, bytes); // Two borrowers, one charge.
+        set_levels(a, 1);
+        check(3, bytes); // The pending exact hit owns a temporary hold.
+        show(a, 1); // Same Arc, different visible range: must exchange.
+        check(2, bytes);
+        release(b);
+        check(1, bytes);
+        release(a);
+        check(0, 0);
+    }
+}
+
+#[cfg(test)]
 mod kept_limit_tests {
     #[test]
     fn only_a_direct_single_plane_upload_can_supply_a_missing_tail() {
