@@ -65,6 +65,12 @@ RX 7900 XTX, Ryzen 7 9800X3D, 32 GB. Series X, 1920×1080 output, no upscaler se
 
 No frame took longer than 30 ms in any round. These figures are not comparable with VODKA's own NVIDIA figures below, or with other forks' published ones: the card, scene and settings differ.
 
+### Keeping frequently reused texture levels
+
+Set `LARP_MIP_REUSE=1` before launch to favor recently reused mip sets within each eviction tier. The runner tracks up to 32,768 recent evictions by key for a 120-frame reuse window. Protected sets share at most half the existing kept-texture budget. They can still be evicted. Unset the variable or set it to `0` and restart to restore the default ordering.
+
+`LARP_KEPT_MIPS_MB` overrides the kept-texture ceiling in MiB. Without an override, the ceiling is 1/24 of the memory target, clamped to 128–512 MiB. A value of `0` leaves no room for idle mip sets. Increasing the ceiling can reduce reloads at the cost of more GPU memory. The separate `LARP_CACHE_PACK` switch controls disk storage for shaders and pipeline blobs (packed by default, individual files with `0`).
+
 ## What was wrong on AMD, and what changed
 
 VODKA never checked for an AMD card, so none of the workarounds larp's AMD builds carry were in it, and one of its own changes crashed AMD's driver.
