@@ -39,8 +39,7 @@ pub(super) fn line() {
 }
 
 fn enabled() -> bool {
-    static ENABLE: OnceLock<bool> = OnceLock::new();
-    *ENABLE.get_or_init(|| std::env::var("LARP_MIP_EARLY").as_deref() == Ok("1"))
+    crate::perf_profile::SETTINGS.mip_early
 }
 
 pub(super) enum ResolvedOp {

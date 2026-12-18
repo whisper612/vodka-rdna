@@ -2,15 +2,13 @@
 //! At most one ordinary drainer owns it. A concurrent caller never waits
 //! for a callback and can still stamp new entries or enforce LIMIT.
 use super::{FRAMES, LIMIT};
-use std::sync::OnceLock;
 
 pub(super) const CHUNK: usize = 64;
 const FRAME_NS: u64 = 2_000_000;
 const HIGH_WATER: usize = LIMIT / 2;
 
 pub(super) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_SLOT_PACE").as_deref() == Ok("1"))
+    crate::perf_profile::SETTINGS.slot_pace
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

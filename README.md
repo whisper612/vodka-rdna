@@ -49,6 +49,29 @@ Upscaling, frame generation and the other settings are in the in-game **F10** me
 
 **If something goes wrong**, open an [issue](https://github.com/VGLALALA/vodka-rdna/issues) with your card, driver version and `crashes.log` from the title's folder in that `data` folder.
 
+### Smooth Criminal (optional performance profile)
+
+To try the upload, texture and pacing options together, set **one** environment variable before launching the runner. In PowerShell, start the runner from the same window.
+
+```powershell
+$env:LARP_PERF_PROFILE = 'smooth-criminal'
+```
+
+The short name `smooth` also works. The profile supplies these defaults only for variables you have not set.
+
+| Area | Variables set to `1` unless noted |
+| --- | --- |
+| Upload pool | `LARP_UPLOAD_PREWARM`, `LARP_UPLOAD_ADAPTIVE`, `LARP_UPLOAD_CHUNKED`, `LARP_UPLOAD_EXACT_MAX`, `LARP_UPLOAD_LARGE_RETAIN` |
+| Contention and descriptor returns | `LARP_FIRST_SEND_RETRY`, `LARP_SLOT_PACE` |
+| Textures | `LARP_MIP_EARLY`, `LARP_MIP_BURST`, `LARP_MIP_REUSE`, `LARP_MIP_TAIL` |
+| Presentation | `LARP_FG_PACING=adaptive` on the supported manual FSR 2× path |
+
+This does not change the resolution, FPS cap, memory budget, frame generation switch or proxy selection. Existing memory and device checks still apply. The proxy path does not use adaptive pacing. Preparing more textures can raise memory usage. Compare the same scene for stutter and rendering changes.
+
+**Individual settings win.** For example, add `$env:LARP_MIP_TAIL = '0'` to disable just mip borrowing, or `$env:LARP_FG_PACING = 'default'` to keep the original scheduler. In this profile `LARP_UPLOAD_PREWARM=0` skips startup prewarming even with adaptive refill enabled. Removing an override restores the profile value.
+
+To return to individual settings, remove `LARP_PERF_PROFILE` from the launcher or run `Remove-Item Env:LARP_PERF_PROFILE -ErrorAction SilentlyContinue` in the same PowerShell window. Restart after changes. With no recognized profile, the original defaults and individual flags apply.
+
 ## Community
 
 - Discord: [discord.gg/UbvZsSkxz](https://discord.gg/UbvZsSkxz)
@@ -69,7 +92,7 @@ No frame took longer than 30 ms in any round. These figures are not comparable w
 
 ### Keeping frequently reused texture levels
 
-Set `LARP_MIP_REUSE=1` before launch to favor recently reused mip sets within each eviction tier. The runner tracks up to 32,768 recent evictions by key for a 120-frame reuse window. Protected sets share at most half the existing kept-texture budget. They can still be evicted. Unset the variable or set it to `0` and restart to restore the default ordering.
+Set `LARP_MIP_REUSE=1` before launch to favor recently reused mip sets within each eviction tier. The runner tracks up to 32,768 recent evictions by key for a 120-frame reuse window. Protected sets share at most half the existing kept-texture budget. They can still be evicted. Set it to `0` and restart to restore the default ordering.
 
 `LARP_KEPT_MIPS_MB` overrides the kept-texture ceiling in MiB. Without an override, the ceiling is 1/24 of the memory target, clamped to 128–512 MiB. A value of `0` leaves no room for idle mip sets. Increasing the ceiling can reduce reloads at the cost of more GPU memory. The separate `LARP_CACHE_PACK` switch controls disk storage for shaders and pipeline blobs (packed by default, individual files with `0`).
 
@@ -89,7 +112,7 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - at most 8 pipeline workers, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
-- **Descriptor slot returns** (optional). Set `LARP_SLOT_PACE=1` before launch to return eligible slots in batches of up to 64. Normal calls share a soft 2 ms budget per frame. A long callback can exceed it. With 32,768 queued slots or a wait of five frames, later calls can process additional batches. This can keep textures alive longer. Unset the variable or use `0` and restart to restore the default. This switch is independent of frame generation.
+- **Descriptor slot returns** (optional). Set `LARP_SLOT_PACE=1` before launch to return eligible slots in batches of up to 64. Normal calls share a soft 2 ms budget per frame. A long callback can exceed it. With 32,768 queued slots or a wait of five frames, later calls can process additional batches. This can keep textures alive longer. Use `0` and restart to restore the default. This switch is independent of frame generation.
 - **Tools**: `LARP_FRAMETIMES=<file>` writes every time between presents; `LARP_PIPELINE_TRACE`, `LARP_PREPARE_ONLY` and `LARP_PREPARE_SAVE` find a shader the driver's compiler crashes on.
 
 ### Testing indirect lighting dispatches
@@ -100,7 +123,7 @@ For hangs inside indirect mesh draws (seen on RX 7900 XT), set `$env:LARP_GUARD_
 
 ### Preparing texture uploads
 
-These two switches act at different stages. Both default to off and can be tested independently. Set a variable to `1` before launch. Unset it or set it to `0` and restart to turn it off.
+These two switches act at different stages. Both default to off and can be tested independently. Set a variable to `1` before launch. Set it to `0` and restart to turn it off.
 
 - **Resource creation** — `LARP_MIP_BURST` lets the existing worker prepare more single-sample, non-array 2D textures up to 256 × 256 pixels. The normal limit is 512 prepared textures awaiting processing. After leaving 256 MiB free below the allocator's target, each additional 512 KiB permits one more texture, up to 2,048 total. Unknown headroom keeps the original limit. The input queue and allocator checks stay unchanged. `LARP_GROW_COUNTS_COPIES` includes copies admitted since the last memory sample by default. Setting it to `0` omits those copies from the growth estimate.
 - **Command recording** — `LARP_MIP_EARLY` lets a helper record independent uploads among the first 256 operations in a batch. It requires at least 32 eligible uploads and handles at most 4,096 copy regions. If the result is late or a dependency changes, the submitting thread uses the ordinary path without waiting for the helper.
@@ -109,7 +132,7 @@ These two switches act at different stages. Both default to off and can be teste
 
 Set `LARP_MIP_TAIL=1` before launch to let the first request for a whole texture reuse the coarser levels of a compatible texture with one extra level of detail. An exact match takes priority. The donor must have a completed direct upload, a single plane and sample, and a non-array 2D layout. The view hides the extra level.
 
-The full size of each borrowed texture counts once against the limit until its last user releases it. The limit is the smaller of 128 MiB and one quarter of the kept-texture budget. Borrowing requires at least 256 MiB of known headroom. It works with `LARP_MIP_BURST=0`. In diagnostics builds, `LARP_KEPT_CHECK=1` bypasses borrowing. To compare texture quality with the default path, unset `LARP_MIP_TAIL` or set it to `0`, restart, and repeat the same camera movement.
+The full size of each borrowed texture counts once against the limit until its last user releases it. The limit is the smaller of 128 MiB and one quarter of the kept-texture budget. Borrowing requires at least 256 MiB of known headroom. It works with `LARP_MIP_BURST=0`. In diagnostics builds, `LARP_KEPT_CHECK=1` bypasses borrowing. To compare texture quality with the default path, set `LARP_MIP_TAIL=0`, restart, and repeat the same camera movement.
 
 ## Requirements
 
@@ -198,24 +221,24 @@ $env:LARP_FG_PACING = 'adaptive'
 
 The manual path uses a separate DXGI queue for back-buffer copies and presentation. It estimates the interval between completed generated frames and delays the original frame's flip by roughly half that interval. One original may be pending. This can change latency. Compare displayed frame intervals in PresentMon under the same workload. The layer's own Present timestamps can be close together even when the display intervals are steady.
 
-The adaptive queue requires the native swap chain with AMD's proxy, XeSS FG and Streamline inactive. It takes precedence over `LARP_FG_PACE_MADE` for manual FSR 2×. Disabling the AMD proxy can also change the selected FSR runtime version. Keep the same proxy and version settings for both tests. To restore the original scheduler, set `LARP_FG_PACING=default` or remove that variable and restart.
+The adaptive queue requires the native swap chain with AMD's proxy, XeSS FG and Streamline inactive. It takes precedence over `LARP_FG_PACE_MADE` for manual FSR 2×. Disabling the AMD proxy can also change the selected FSR runtime version. Keep the same proxy and version settings for both tests. To restore the original scheduler, set `LARP_FG_PACING=default` and restart.
 
 The queue is selected when the swap chain is created. It also owns back-buffer copies in menus and while FG is switched off in-game. Restart with the default pacing mode to restore the original queue.
 
 ### Buffer uploads and startup memory
 
-Set these environment variables **before** starting the runner. Restart after each change. The switches below default to off. Use `1` to opt in and remove the variable or set it to `0` to turn it off, subject to the prewarm rule below.
+Set these environment variables **before** starting the runner. Restart after each change. Without a profile, the switches below default to off. Use `1` to opt in and `0` to turn it off, subject to the prewarm rule below.
 
 | Variable | What changes |
 | --- | --- |
 | `LARP_FIRST_SEND_RETRY` | If the first upload of a buffer finds the queue busy, release the buffer table before waiting and look up the entry again. After two retries the caller waits with the original locking order. This works independently of the heap settings. |
 | `LARP_UPLOAD_PREWARM` | While pipelines are starting up, a background worker can create up to seven extra upload heaps if memory permits. This trades startup memory for fewer allocations during play. |
-| `LARP_UPLOAD_ADAPTIVE` | Refill the upload pool using recent demand and the size of contiguous free ranges. This also enables prewarming, even with `LARP_UPLOAD_PREWARM=0`. |
+| `LARP_UPLOAD_ADAPTIVE` | Refill the upload pool using recent demand and the size of contiguous free ranges. Without Smooth Criminal, this also enables prewarming even with `LARP_UPLOAD_PREWARM=0`. |
 | `LARP_UPLOAD_CHUNKED` | With adaptive refill, allocate speculative capacity in 32 MiB chunks. |
 | `LARP_UPLOAD_EXACT_MAX` | With adaptive refill, a 32 MiB request that misses after startup grows the pool by just 32 MiB. Smaller requests keep their usual sizing. |
 | `LARP_UPLOAD_LARGE_RETAIN` | With adaptive refill, retire smaller idle heaps first. When there is room, keep two large spares and allow a third during warm-up or for 30 seconds after a burst. Memory pressure can release them. |
 
-Prewarming and adaptive refill need two default-on policies. `LARP_HEAP_GROW_ONE` serializes heap creation per type and allows background growth. `LARP_UPLOAD_HEAP_RETAIN` keeps a bounded pool of idle upload heaps. Setting either to `0` disables both prewarming and adaptive refill. To test prewarming alone, set `$env:LARP_UPLOAD_PREWARM = '1'` in a fresh PowerShell session with adaptive refill off. To skip prewarming, turn off both prewarming and adaptive refill.
+Prewarming and adaptive refill need two default-on policies. `LARP_HEAP_GROW_ONE` serializes heap creation per type and allows background growth. `LARP_UPLOAD_HEAP_RETAIN` keeps a bounded pool of idle upload heaps. Setting either to `0` disables both prewarming and adaptive refill. To test prewarming alone, set `$env:LARP_UPLOAD_PREWARM = '1'` in a fresh PowerShell session with adaptive refill off. Without the profile, turn off both prewarming and adaptive refill to skip prewarming.
 
 ### PC Setup
 

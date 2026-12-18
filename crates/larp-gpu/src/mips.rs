@@ -1335,10 +1335,7 @@ const EARLY_MOST: u64 = 512;
 // Keep the input queue bounded. Only the single maker may use spare room
 // beyond the normal undrained count, and only for small 2D textures.
 fn burst_room(pending: u64, desc: &D3D12_RESOURCE_DESC) -> bool {
-    static ENABLE: OnceLock<bool> = OnceLock::new();
-    if !*ENABLE.get_or_init(|| std::env::var("LARP_MIP_BURST").as_deref() == Ok("1"))
-        || pending >= EARLY_MOST * 4 || !small_mip(desc)
-    {
+    if !crate::perf_profile::SETTINGS.mip_burst || pending >= EARLY_MOST * 4 || !small_mip(desc) {
         return false;
     }
     // Same DXGI sample and growth since the sample as the heap allocator.
@@ -1975,8 +1972,7 @@ struct Store {
 }
 
 fn tail_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_MIP_TAIL").as_deref() == Ok("1"))
+    crate::perf_profile::SETTINGS.mip_tail
 }
 
 fn tail_fits(limit: u64, pinned: u64, charge: u64, room: Option<u64>) -> bool {

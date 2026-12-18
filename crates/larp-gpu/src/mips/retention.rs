@@ -2,14 +2,12 @@
 //! of resources remains Store::by_name. All mutations run under MIPS.
 use super::Name;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::OnceLock;
 
 const HISTORY: usize = 32_768;
 const WINDOW: u64 = 120;
 
 pub(super) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_MIP_REUSE").as_deref() == Ok("1"))
+    crate::perf_profile::SETTINGS.mip_reuse
 }
 
 // Record only keys. A ticket disambiguates a second eviction of the same

@@ -1,7 +1,7 @@
 //! Yield the shadow table only before a first upload has been reserved.
 //! The caller rechecks its observation with a fresh writer after every retry.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 const MAX_RETRIES: u8 = 2;
 static RETRIES: AtomicU64 = AtomicU64::new(0);
@@ -10,8 +10,7 @@ static WAIT_US: AtomicU64 = AtomicU64::new(0);
 static MAX_US: AtomicU64 = AtomicU64::new(0);
 
 fn enabled() -> bool {
-    static ENABLE: OnceLock<bool> = OnceLock::new();
-    *ENABLE.get_or_init(|| std::env::var("LARP_FIRST_SEND_RETRY").as_deref() == Ok("1"))
+    crate::perf_profile::SETTINGS.first_send_retry
 }
 
 pub(crate) fn line() {

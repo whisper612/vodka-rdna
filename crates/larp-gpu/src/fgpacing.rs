@@ -5,10 +5,7 @@
 use std::time::{Duration, Instant};
 
 pub(crate) fn adaptive() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("LARP_FG_PACING").is_ok_and(|s| s.trim().eq_ignore_ascii_case("adaptive"))
-    })
+    crate::perf_profile::SETTINGS.adaptive_pacing
 }
 
 #[derive(Default)]

@@ -228,14 +228,13 @@ const HEADROOM: u64 = 3 << 30;
 fn adaptive() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_UPLOAD_ADAPTIVE").is_ok_and(|s| s.trim() == "1")
+        crate::perf_profile::SETTINGS.upload_adaptive
             && crate::perf_flags::heap_grow_one() && crate::perf_flags::upload_heap_retain()
     })
 }
 
 fn chunked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_CHUNKED").is_ok_and(|s| s.trim() == "1"))
+    crate::perf_profile::SETTINGS.upload_chunked
 }
 
 /// The adaptive worker is the sole caller. Keep the forecast and admission
@@ -245,8 +244,7 @@ fn refill_size(block: u64, chunked: bool) -> u64 {
 }
 
 fn exact_max() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_EXACT_MAX").is_ok_and(|s| s.trim() == "1"))
+    crate::perf_profile::SETTINGS.upload_exact_max
 }
 
 // A whole staging arena can arrive on the submission path immediately
@@ -258,8 +256,7 @@ fn demand_block(block: u64, len: u64, exact: bool, holding: bool) -> u64 {
 }
 
 fn large_retain() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_LARGE_RETAIN").is_ok_and(|s| s.trim() == "1"))
+    crate::perf_profile::SETTINGS.upload_large_retain
 }
 
 fn space(pool: &Pool) -> upload::Space {
@@ -317,8 +314,7 @@ fn warm_window(until: &AtomicU64, now: u64, holding: bool) -> bool {
 }
 
 fn prewarm() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    adaptive() || *ON.get_or_init(|| std::env::var("LARP_UPLOAD_PREWARM").is_ok_and(|s| s.trim() == "1"))
+    crate::perf_profile::SETTINGS.upload_prewarm
 }
 
 fn warm_room(memory: Option<[u64; 4]>, ram: Option<u64>, commit: Option<u64>, growing: bool) -> bool {
