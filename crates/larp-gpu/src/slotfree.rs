@@ -54,7 +54,10 @@
 //! compare-and-exchange loop on the pool's globals and may run on any
 //! thread.
 
+mod pace;
+
 use std::collections::{HashSet, VecDeque};
+use std::time::Instant;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
@@ -82,6 +85,7 @@ struct Queue {
     /// Advancing this cursor avoids rescanning thousands of already-stamped
     /// entries on every `defer` / `send`.
     stamped: usize,
+    pace: pace::Budget,
 }
 
 impl Queue {
@@ -89,6 +93,7 @@ impl Queue {
         Self {
             entries: VecDeque::new(),
             stamped: 0,
+            pace: pace::Budget::new(),
         }
     }
 
@@ -96,12 +101,15 @@ impl Queue {
         self.entries.push_back(Waiting { slot, frame, stamp: 0 });
     }
 
-    /// Stamps newly eligible entries starting at `self.stamped` and drains all
-    /// entries whose wait is over (or that exceed `LIMIT`).
+    #[cfg(test)]
     fn take_ready(&mut self, frame: u64, started: u64, finished: u64) -> (Vec<u64>, u64, u64) {
-        if self.entries.is_empty() {
-            return (Vec::new(), 0, 0);
-        }
+        self.stamp(frame, started);
+        self.take_stamped(frame, finished, usize::MAX)
+    }
+
+    // Always advance the cursor, even when another caller is returning slots
+    // or the frame budget is exhausted. Delaying a stamp changes its fence.
+    fn stamp(&mut self, frame: u64, started: u64) {
         // Oldest first, so the frames and the stamps rise along the queue.
         let stamp_value = started.max(1);
         while let Some(w) = self.entries.get_mut(self.stamped) {
@@ -111,12 +119,19 @@ impl Queue {
             w.stamp = stamp_value;
             self.stamped += 1;
         }
+    }
+
+    fn eligible(&self, finished: u64) -> bool {
+        self.stamped != 0 && self.entries[0].stamp <= finished
+    }
+
+    fn take_stamped(&mut self, frame: u64, finished: u64, limit: usize) -> (Vec<u64>, u64, u64) {
         let mut ready = Vec::new();
         let mut early = 0u64;
         let mut waited_frames = 0u64;
         while let Some(w) = self.entries.front() {
             let over = self.entries.len() > LIMIT;
-            if !over && (w.stamp == 0 || finished < w.stamp) {
+            if !over && (ready.len() >= limit || w.stamp == 0 || finished < w.stamp) {
                 break;
             }
             let was_stamped = w.stamp != 0;
@@ -185,7 +200,7 @@ pub fn placed(push: usize) {
 /// The title freed the view slot at `slot` (its record's address), and the
 /// layer has been told: the record reads as no view from here on, and the
 /// slot goes back to the title's pool when no list in flight can name it
-/// (module comment). The slots that can go back now do.
+/// (module comment). Eligible slots may go back in batches.
 pub fn defer(slot: u64) {
     // Register in WAITING before clearing the record's tag word so a concurrent
     // HostHeap::make_from that sees tag == 0 always observes waits(slot) == true
@@ -208,50 +223,70 @@ pub fn defer(slot: u64) {
         unsafe { (slot as *mut u32).write_unaligned(0) };
     }
     FRAME[DEFERRED].fetch_add(1, Relaxed);
+    drain(PUSH.load(Relaxed), Some(slot));
+}
+
+/// Return eligible slots on this thread. When pacing is enabled, both callers
+/// share the same soft budget. An unfinished suffix remains in QUEUE and
+/// WAITING with its original stamps and host holds intact.
+pub(crate) fn send() {
     let push = PUSH.load(Relaxed);
-    let (ready, early, waited_frames) = {
-        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        let frame = crate::frame::current();
-        q.push(slot, frame);
-        MOST.fetch_max(q.entries.len() as u64, Relaxed);
-        let out = if push != 0 {
-            let (started, finished) = (crate::host::started(), crate::host::finished());
-            q.take_ready(frame, started, finished)
-        } else {
-            (Vec::new(), 0, 0)
-        };
-        HAS_WAITING.store(!q.entries.is_empty(), Release);
-        out
-    };
-    if push != 0 {
-        finish_send(push, ready, early, waited_frames);
+    if push != 0 && HAS_WAITING.load(Acquire) {
+        drain(push, None);
     }
 }
 
-/// Pushes the slots whose wait is over (module comment), each after the
-/// layer's hold on its host slot is ended; from [`defer`] and once a
-/// submission (`Host::submit`). The holds are ended outside the queue's
-/// lock: ending one takes the registry's lock and makes the host slot.
-pub(crate) fn send() {
-    let push = PUSH.load(Relaxed);
-    if push == 0 || !HAS_WAITING.load(Acquire) {
+fn drain(push: usize, insert: Option<u64>) {
+    let paced = pace::enabled();
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = crate::frame::current();
+    if let Some(slot) = insert {
+        q.push(slot, frame);
+        MOST.fetch_max(q.entries.len() as u64, Relaxed);
+        HAS_WAITING.store(true, Release);
+    }
+    if push == 0 || q.entries.is_empty() {
         return;
     }
-    let (ready, early, waited_frames) = {
-        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        if q.entries.is_empty() {
-            HAS_WAITING.store(false, Release);
-            return;
-        }
-        let frame = crate::frame::current();
-        let (started, finished) = (crate::host::started(), crate::host::finished());
-        let out = q.take_ready(frame, started, finished);
-        if q.entries.is_empty() {
-            HAS_WAITING.store(false, Release);
-        }
-        out
+    q.stamp(frame, crate::host::started());
+    // Never chase newer submissions or new frees while draining this call.
+    let finished = crate::host::finished();
+    if !q.eligible(finished) && q.entries.len() <= LIMIT {
+        return;
+    }
+    let depth = q.entries.len();
+    let age = frame.saturating_sub(q.entries[0].frame);
+    let permit = if paced {
+        q.pace.claim(frame, depth, age)
+    } else {
+        pace::Permit::Unlimited
     };
-    finish_send(push, ready, early, waited_frames);
+    if permit == pace::Permit::Busy && depth <= LIMIT {
+        return;
+    }
+    let mut left = q.stamped;
+    loop {
+        let (ready, early, waited) = q.take_stamped(frame, finished, permit.limit().min(left));
+        HAS_WAITING.store(!q.entries.is_empty(), Release);
+        drop(q);
+        let count = ready.len();
+        let clock = paced.then(Instant::now);
+        finish_send(push, ready, early, waited);
+        let cost = clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+        if !permit.owns_budget() {
+            // Baseline, or only the original LIMIT overflow while a drain is busy.
+            break;
+        }
+        q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        left = left.saturating_sub(count);
+        let more = left != 0 && q.eligible(finished) && crate::frame::current() == frame;
+        // A free may assist with one chunk. Never run an unbounded catch-up
+        // inside a single submission, even when the oldest slot is overdue.
+        let again = more && insert.is_none() && permit == pace::Permit::Normal;
+        if !q.pace.charge(cost, again) {
+            break;
+        }
+    }
 }
 
 fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
@@ -271,15 +306,18 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
         return;
     }
     FRAME[PUSHED].fetch_add(ready.len() as u64, Relaxed);
-    if let Some(w) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        let mut removed = 0usize;
-        for &slot in &ready {
-            if w.remove(&slot) {
-                removed += 1;
+    {
+        let mut guard = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = guard.as_mut() {
+            let mut removed = 0usize;
+            for &slot in &ready {
+                if w.remove(&slot) {
+                    removed += 1;
+                }
             }
-        }
-        if removed > 0 {
-            WAITING_COUNT.fetch_sub(removed, Release);
+            if removed > 0 {
+                WAITING_COUNT.fetch_sub(removed, Release);
+            }
         }
     }
     // SAFETY: `desc_view_pool_free(slot)` as it was, for a slot the title
