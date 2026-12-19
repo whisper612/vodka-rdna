@@ -1487,8 +1487,10 @@ mod tests {
         end();
 
         assert_eq!(COUNTS.queue.load(Acquire), 0);
-        // Kept in the cache-v06 pack, made durable by `end`.
-        let pack = pack().expect("the entries' folder has a pack");
+        // Smooth Criminal uses loose blobs. Check the requested storage mode
+        // explicitly so a failed pack open cannot pass as a valid fallback.
+        let packed = crate::perf_flags::cache_pack();
+        assert_eq!(pack().is_some(), packed);
         for name in &keys {
             let expected = if name == last {
                 b"replacement".as_slice()
@@ -1497,11 +1499,18 @@ mod tests {
             };
             assert!(matches!(read(name), Found::Blob(blob) if &*blob == expected), "{name}");
             assert!(on_disk(name));
-            assert!(!path_of(dir, name).exists(), "no loose file");
+            if packed {
+                assert!(!path_of(dir, name).exists(), "no loose file");
+            } else {
+                let bytes = std::fs::read(path_of(dir, name))?;
+                assert_eq!(validated_payload(&bytes), Some(expected), "{name}");
+            }
         }
-        let index = std::fs::metadata(dir.join("blobs.index"))?.len();
-        assert!(index > 32 * 56, "every entry indexed on disk: {index} bytes");
-        assert!(pack.len() >= keys.len());
+        if let Some(pack) = pack() {
+            let index = std::fs::metadata(dir.join("blobs.index"))?.len();
+            assert!(index > 32 * 56, "every entry indexed on disk: {index} bytes");
+            assert!(pack.len() >= keys.len());
+        }
         // (the pack stays open for the process: its lock file is left)
         let _ = std::fs::remove_dir_all(root);
         Ok(())
