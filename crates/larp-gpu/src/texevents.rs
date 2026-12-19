@@ -391,7 +391,7 @@ fn shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Arc<Shape>> {
 /// (`handle`) holds them always, of every slice: its levels come from the
 /// handle's reads and card copies, not from title memory.
 fn make_shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Shape> {
-    let layout = crate::resource::placed_layout(key)?;
+    let (layout, placed_len) = crate::resource::placed_layout_and_len(key, first)?;
     let mips = layout.desc.mips;
     if layout.desc.swizzle.xor() || mips == 0 {
         return None;
@@ -404,7 +404,7 @@ fn make_shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Shape> {
     let base = if held > 0 && unaligned && !unaligned_blocks() { 0 } else { held };
     let size = layout.bytes_from(held);
     let (size, runs) = (size as usize, vec![(0, size)]);
-    let len = crate::resource::placed_bytes_from(key, first).unwrap_or(size as u64);
+    let len = placed_len.unwrap_or(size as u64);
     Some(Shape {
         base,
         held,

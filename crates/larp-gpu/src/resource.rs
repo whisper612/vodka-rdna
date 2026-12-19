@@ -193,6 +193,19 @@ pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
     .ok()
 }
 
+fn texture_footprint(desc: &ResourceDesc, t: &texture::Texture) -> Option<AllocationInfo> {
+    // Use the full texture including any stencil plane. Respect requests
+    // above the layout's alignment, even for the 4 KiB modes.
+    let alignment = desc.alignment.max(t.alignment);
+    if !alignment.is_power_of_two() {
+        return None;
+    }
+    Some(AllocationInfo {
+        size: t.size.checked_next_multiple_of(alignment)?,
+        alignment,
+    })
+}
+
 /// Bytes and alignment a resource takes: buffers their width (64 KiB
 /// aligned), textures their console layout (formats it does not know:
 /// every mip of every array slice and sample, packed, 64 KiB aligned),
@@ -201,18 +214,7 @@ fn footprint(desc: &ResourceDesc) -> Option<AllocationInfo> {
     if desc.dimension != BUFFER
         && let Some(t) = texture_layout(desc)
     {
-        // As the console: the layout's own alignment unless more is asked
-        // (4 KiB for 4 KiB modes, where PC says 64 KiB).
-        // The title keeps these sizes in its texture tables, and its streaming
-        // asserts when they disagree with the streamed layout.
-        let alignment = desc.alignment.max(t.alignment);
-        if !alignment.is_power_of_two() {
-            return None;
-        }
-        return Some(AllocationInfo {
-            size: t.size.checked_next_multiple_of(alignment)?,
-            alignment,
-        });
+        return texture_footprint(desc, &t);
     }
     let bytes = if desc.dimension == BUFFER {
         desc.width
@@ -3202,26 +3204,93 @@ pub(crate) fn placed_desc_key(desc: &[u32; 14]) -> [u32; 14] {
     key
 }
 
-/// The bytes of title memory the mips from `first` on of a texture with the
-/// resource description `desc` take where the title placed it. A title that
-/// streams textures describes every mip of them and has memory for the ones
-/// it streamed in, which a view of it shows: the title puts the
-/// next texture right behind a 1024x1024 one of which 128x128 is there.
-/// (Taken for as long as its description, such a texture lay over its
-/// neighbours: 109,638 views were taken for stale in 8 minutes and showed
-/// nothing from then on, and 700 KB were read for the 12 KB there.)
-pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
-    // SAFETY: 56 bytes in the description's layout.
+/// Build a placed shape from a single layout calculation on a SHAPES miss.
+/// A usable first plane can still have an invalid requested alignment.
+/// Return no length in that case so the caller can use the held mip size.
+pub(crate) fn placed_layout_and_len(desc: &[u32; 14], first: u32) -> Option<(texture::Layout, Option<u64>)> {
+    // SAFETY: 56 bytes in the description's layout; padding is never read.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
-    if first == 0 || d.dimension == BUFFER {
-        return placed_bytes(desc);
+    if d.dimension == BUFFER {
+        return None;
     }
-    let whole = placed_bytes(desc)?;
-    let Some(t) = texture_layout(&d).filter(|t| t.planes.len() == 1) else {
-        return Some(whole);
-    };
-    let bytes = t.planes[0].layout.bytes_from(first);
-    Some(bytes.next_multiple_of(t.alignment.max(1)).min(whole))
+    let t = texture_layout(&d)?;
+    let len = texture_footprint(&d, &t).map(|whole| {
+        if first == 0 || t.planes.len() != 1 {
+            return whole.size;
+        }
+        // Streaming can place the next texture right after the visible mips.
+        // The tail uses layout alignment, not an optional larger request.
+        let bytes = t.planes[0].layout.bytes_from(first);
+        bytes.next_multiple_of(t.alignment.max(1)).min(whole.size)
+    });
+    Some((t.planes.into_iter().next()?.layout, len))
+}
+
+#[cfg(test)]
+mod placed_shape_tests {
+    use super::*;
+
+    // Compare with the former separate layout and length queries. Spell out
+    // the whole-texture rounding here so the test is independent of the helper.
+    fn reference(words: &[u32; 14], first: u32) -> Option<(texture::Layout, Option<u64>)> {
+        let layout = placed_layout(words)?;
+        // SAFETY: all fourteen words in the fixture are initialized.
+        let d = unsafe { words.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+        let t = texture_layout(&d)?;
+        let alignment = d.alignment.max(t.alignment);
+        let whole = if alignment.is_power_of_two() {
+            t.size.checked_next_multiple_of(alignment)
+        } else {
+            None
+        };
+        let len = whole.map(|size| {
+            if first != 0 && t.planes.len() == 1 {
+                layout.bytes_from(first).next_multiple_of(t.alignment.max(1)).min(size)
+            } else {
+                size
+            }
+        });
+        Some((layout, len))
+    }
+
+    #[test]
+    fn placed_shape_reuses_layout_preserving_alignment_and_tail() {
+        let mut stencil = false;
+        let mut shorter = false;
+        let mut fallback = false;
+        for (format, flags) in [(28, 0), (71, 0), (77, 0), (45, 2), (20, 2), (u32::MAX, 0)] {
+            for depth in [1, 3] {
+                for alignment in [0, 65537, 1 << 22] {
+                    let mut words = [0; 14];
+                    words[0] = 3; // TEXTURE_2D
+                    words[2] = alignment;
+                    words[4] = 1024;
+                    words[6] = 512;
+                    words[7] = depth | (8 << 16);
+                    words[8] = format;
+                    words[9] = 1;
+                    words[12] = flags;
+                    for first in [0, 1, 4, 7, 8, 10] {
+                        let got = placed_layout_and_len(&words, first);
+                        assert_eq!(got, reference(&words, first), "{format} {depth} {alignment} {first}");
+                        if let Some((_, len)) = got {
+                            fallback |= len.is_none();
+                            if let Some(bytes) = len {
+                                let whole = placed_bytes(&words).unwrap();
+                                shorter |= bytes < whole;
+                                if flags == 2 && first > 0 {
+                                    assert_eq!(bytes, whole);
+                                    stencil = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(stencil && shorter && fallback);
+        assert!(placed_layout_and_len(&[0; 14], 0).is_none());
+    }
 }
 
 /// The first mip a placed texture's view shows. Every view kind with
