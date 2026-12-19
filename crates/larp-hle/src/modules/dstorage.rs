@@ -1269,16 +1269,17 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         // at the failed request (runs amd-C and amd-C2, seconds after the
         // world's first frame). It is read beside and copied in: our copy
         // faults into the guard like the title's own writes.
-        let bounce = options & MEMORY_SOURCE == 0;
+        // A Buffer is private mip memory pinned until landed(). A failed
+        // request discards it, even after a partial read. Only guarded title
+        // memory needs the intermediate buffer for a kernel file read.
+        let file = options & MEMORY_SOURCE == 0;
+        if file && request.offset.checked_add(size as u64).is_none() {
+            return Err(fail(END_OF_FILE, "file range overflow"));
+        }
+        let bounce = file && matches!(into, Some(Destination::Title));
         return stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
-                if !bounce {
-                    return read_into(request, out).map(|()| size);
-                }
-                let mut data = vec![0; size];
-                read_into(request, &mut data)?;
-                out.copy_from_slice(&data);
-                Ok(size)
+                plain_transfer(out, bounce, |dst| read_into(request, dst))
             })
         })
         .map(|()| Served::Plain)
@@ -1612,6 +1613,23 @@ fn into_destination(
     done.map(drop)
 }
 
+fn plain_transfer(
+    out: &mut [u8],
+    bounce: bool,
+    read: impl FnOnce(&mut [u8]) -> Result<(), HRESULT>,
+) -> Result<usize, HRESULT> {
+    if !out.is_empty() {
+        if bounce {
+            let mut data = vec![0; out.len()];
+            read(&mut data)?;
+            out.copy_from_slice(&data);
+        } else {
+            read(out)?;
+        }
+    }
+    Ok(out.len())
+}
+
 /// Zeroes `out` from `written` on (nothing when the bytes written fill it).
 fn zero_rest(out: &mut [u8], written: usize) {
     if let Some(rest) = out.get_mut(written..) {
@@ -1654,6 +1672,28 @@ mod queue_tests {
         assert_eq!(yield_ms_for(Some("no")), 0);
         assert_eq!(yield_ms_for(Some(" 4 ")), 4);
         assert_eq!(yield_ms_for(Some("500")), 20);
+    }
+
+    #[test]
+    fn plain_mip_read_skips_copy_and_preserves_tail_and_failure_rules() {
+        for bounce in [true, false] {
+            let mut out = [0xAA; 8];
+            let base = out.as_ptr() as usize;
+            let n = plain_transfer(&mut out[..4], bounce, |dst| {
+                assert_eq!(dst.as_ptr() as usize != base, bounce);
+                dst.copy_from_slice(b"test");
+                Ok(())
+            }).unwrap();
+            zero_rest(&mut out, n);
+            assert_eq!(out, *b"test\0\0\0\0");
+            let result = plain_transfer(&mut out, bounce, |dst| {
+                dst[0] = 0xff;
+                Err(END_OF_FILE)
+            });
+            assert_eq!(result, Err(END_OF_FILE));
+            assert_eq!(out[0], if bounce { b't' } else { 0xff });
+            assert_eq!(plain_transfer(&mut [], bounce, |_| panic!("empty read")), Ok(0));
+        }
     }
 
     #[test]
