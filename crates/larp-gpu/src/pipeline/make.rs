@@ -1506,6 +1506,7 @@ pub fn wait_until_all_made() {
     feeder();
     {
         let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        startup::reach_render_fence();
         AT_PHASES.store(true, Ordering::Relaxed);
         AVAILABLE.notify_all();
     }

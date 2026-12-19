@@ -2,7 +2,7 @@
 //! d3491718bee656797b8a22683a607691dad20c64 (warm worker policy).
 //! The RDNA fork also overlaps CPU preparation with bounded driver calls.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 const MIB: u64 = 1 << 20;
@@ -99,7 +99,7 @@ fn ready(update: impl FnOnce(&mut Launch)) {
         launch.ready()
     };
     let Some((pool, warm)) = pair else { return };
-    if !super::startup_active() || pool.ceiling() == pool.held {
+    if !super::startup_active() || FENCE.reached() || pool.ceiling() == pool.held {
         return;
     }
     let warm_manifest = warm;
@@ -151,8 +151,33 @@ impl Drop for Helper {
     }
 }
 
+// AT_PHASES can be set and cleared before a sleeping worker wakes,
+// particularly on an empty queue. The startup fence is one-way.
+#[derive(Default)]
+struct StartupFence(AtomicBool);
+
+impl StartupFence {
+    fn reach(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn reached(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+static FENCE: StartupFence = StartupFence(AtomicBool::new(false));
+
+pub(super) fn reach_render_fence() {
+    FENCE.reach();
+}
+
+fn end_warm(reached: bool, misses: usize) -> bool {
+    reached || misses > MAX_MISSES
+}
+
 fn warm_finished() -> bool {
-    super::AT_PHASES.load(Ordering::Relaxed) || MISSES.load(Ordering::Relaxed) > MAX_MISSES
+    end_warm(FENCE.reached(), MISSES.load(Ordering::Relaxed))
 }
 
 // Install before any worker starts, not when the manifest arrives. A base
@@ -213,5 +238,178 @@ impl Drop for Permit<'_> {
     fn drop(&mut self) {
         *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.0.room.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Barrier, thread};
+
+    const GIB: u64 = 1 << 30;
+    const RDNA: Pool = Pool {
+        steady: 6,
+        held: 8,
+        logical: 16,
+        automatic: true,
+        amd: true,
+        smooth: true,
+    };
+    const OTHER: Pool = Pool {
+        amd: false,
+        smooth: false,
+        ..RDNA
+    };
+
+    #[test]
+    fn startup_never_expands_a_manual_pool_or_guesses_memory() {
+        for pool in [RDNA, OTHER] {
+            for warm in [false, true] {
+                assert_eq!(pool.target(warm, None), 8);
+                assert_eq!(pool.target(warm, Some((2 * GIB, 60 * GIB))), 8);
+                assert_eq!(pool.target(warm, Some((60 * GIB, 2 * GIB))), 8);
+                let explicit = Pool {
+                    automatic: false,
+                    ..pool
+                };
+                assert_eq!(explicit.target(warm, Some((60 * GIB, 60 * GIB))), 8);
+            }
+        }
+    }
+
+    #[test]
+    fn cold_prep_uses_spare_memory_and_respects_cpu_and_driver_limits() {
+        let lots = Some((32 * GIB, 40 * GIB));
+        let base = Pool {
+            smooth: false,
+            ..RDNA
+        };
+        assert_eq!(base.target(false, lots), 8);
+        assert_eq!(base.target(true, lots), 8);
+        assert_eq!(RDNA.target(false, Some((12 * GIB, 10 * GIB))), 10);
+        assert_eq!(RDNA.target(false, Some((13 * GIB, 18 * GIB))), 16);
+        assert_eq!(RDNA.target(true, lots), 16);
+        assert_eq!(
+            Pool {
+                logical: 12,
+                ..RDNA
+            }
+            .target(false, lots),
+            12
+        );
+        assert_eq!(
+            Pool {
+                logical: 64,
+                ..RDNA
+            }
+            .target(false, lots),
+            16
+        );
+        assert_eq!(
+            Pool {
+                held: 4,
+                steady: 4,
+                ..RDNA
+            }
+            .target(false, lots),
+            8
+        );
+    }
+
+    #[test]
+    fn warm_pool_retains_compiler_headroom_and_stops_on_a_cold_cache() {
+        let lots = Some((40 * GIB, 40 * GIB));
+        assert_eq!(OTHER.target(false, lots), 8);
+        assert_eq!(OTHER.target(true, Some((17 * GIB, 30 * GIB))), 12);
+        assert_eq!(
+            Pool {
+                logical: 64,
+                ..OTHER
+            }
+            .target(true, lots),
+            24
+        );
+        assert!(!end_warm(false, 8));
+        assert!(end_warm(false, 9));
+        assert!(end_warm(true, 0));
+    }
+
+    #[test]
+    fn an_empty_render_fence_is_still_seen_after_the_wait_ends() {
+        let fence = StartupFence::default();
+        assert!(!end_warm(fence.reached(), 0));
+        fence.reach();
+        // Both a late pool and a sleeping worker see the completed fence.
+        assert!(fence.reached());
+        assert!(end_warm(fence.reached(), 0));
+    }
+
+    #[test]
+    fn pool_and_manifest_rendezvous_once_in_either_order() {
+        for warm in [false, true] {
+            for manifest_first in [false, true] {
+                let mut launch = Launch::default();
+                if manifest_first {
+                    launch.warm = Some(warm);
+                } else {
+                    launch.pool = Some(RDNA);
+                }
+                assert_eq!(launch.ready(), None);
+                launch.warm = Some(warm);
+                launch.pool = Some(RDNA);
+                assert_eq!(launch.ready(), Some((RDNA, warm)));
+                assert_eq!(launch.ready(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn amd_loads_and_uncached_retries_share_one_driver_budget() {
+        let gate = DriverLimit::new(RDNA.held, RDNA.amd);
+        let workers = RDNA.target(false, Some((20 * GIB, 20 * GIB)));
+        let prepared = Barrier::new(workers);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let calls = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for id in 0..workers {
+                let (gate, prepared, active, peak, calls) =
+                    (&gate, &prepared, &active, &peak, &calls);
+                scope.spawn(move || {
+                    // CPU preparation can run for every job before taking a slot.
+                    prepared.wait();
+                    for pass in 0..=id % 2 {
+                        let cached = id % 2 == 1 && pass == 0;
+                        let _permit = gate.enter(cached).expect("AMD also limits cached loads");
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        thread::sleep(std::time::Duration::from_millis(2));
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        let max = peak.load(Ordering::SeqCst);
+        assert!((1..=RDNA.held).contains(&max));
+        assert_eq!(*gate.free.lock().unwrap(), RDNA.held);
+        assert_eq!(calls.load(Ordering::SeqCst), workers + workers / 2);
+        println!(
+            "preparation={workers} driver_peak={max} jobs_with_retry={}",
+            workers / 2
+        );
+    }
+
+    #[test]
+    fn only_non_amd_cache_loads_bypass_the_driver_budget() {
+        let gate = DriverLimit::new(1, false);
+        assert!(gate.enter(true).is_none());
+        let attempt = || -> Result<(), ()> {
+            let _slot = gate.enter(false).unwrap();
+            assert_eq!(*gate.free.lock().unwrap(), 0);
+            Err(())
+        };
+        assert_eq!(attempt(), Err(()));
+        assert_eq!(*gate.free.lock().unwrap(), 1);
     }
 }
