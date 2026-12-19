@@ -1762,7 +1762,7 @@ fn detile(
             }
             detile_parts.push(part);
         }
-        if !detile_parts.is_empty() && !crate::texture::detile_into(&r, bytes, data, &detile_parts) {
+        if !detile_parts.is_empty() && !crate::texture::detile_into(&r, bytes, data, total, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }

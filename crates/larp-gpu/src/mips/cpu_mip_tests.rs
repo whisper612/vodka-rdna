@@ -76,3 +76,23 @@ fn incompatible_or_incomplete_mip_zero_leaves_upload_for_fallback() {
     // SAFETY: the entire upload was initialized above.
     assert!(upload.iter().all(|b| unsafe { b.assume_init() } == 0xcd));
 }
+
+#[test]
+fn fallback_detile_respects_unpadded_last_row_and_offset() {
+    let r = layout(1, 4, Dimension::Tex2d);
+    let tiled = vec![0; r.size as usize];
+    let mut dst = vec![0xcd; 512 + 18 * 512 + 268 + 1];
+    let capacity = dst.len() as u64 - 1;
+    let mut p = part(0, 19, 512);
+    p.footprint.Offset = 512;
+    let run = |dst: &mut [u8], n, p: &crate::texture::Part| {
+        crate::texture::detile_into(&r, &tiled, dst.as_mut_ptr(), n, std::slice::from_ref(p))
+    };
+    assert!(!run(&mut dst, capacity - 1, &p));
+    assert!(run(&mut dst, capacity, &p));
+    assert_eq!(dst[511], 0xcd);
+    assert_eq!(dst[capacity as usize - 1], 0);
+    assert_eq!(dst[capacity as usize], 0xcd);
+    p.footprint.Offset = capacity + 1;
+    assert!(!run(&mut dst, capacity, &p));
+}

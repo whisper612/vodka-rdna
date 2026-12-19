@@ -2156,6 +2156,7 @@ mod upload_tests {
     #[test]
     fn thin_wake_before_recycling_a_closed_recording() {
         use super::{CHUNK, CLOSE, Recording, WORDS, held};
+        use std::sync::Arc;
         use std::sync::atomic::Ordering::{AcqRel, Release};
         use std::time::Duration;
 
