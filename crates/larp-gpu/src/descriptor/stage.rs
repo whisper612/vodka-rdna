@@ -679,6 +679,16 @@ static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 /// the copies' table locked: it takes no lock a making holds while it
 /// finds a copy.
 pub(crate) fn changed(start: u64, end: u64) {
+    record_change(start, end, false);
+}
+
+// Only the mip registry's single-handle publications can use this path.
+// Still invalidate all descriptor, placed and per-frame entries normally.
+pub(crate) fn mip_published(handle: u64) {
+    record_change(handle, handle + 1, crate::mips::canonical_handle(handle));
+}
+
+fn record_change(start: u64, end: u64, synthetic: bool) {
     if end <= start {
         return;
     }
@@ -686,6 +696,8 @@ pub(crate) fn changed(start: u64, end: u64) {
         let mut log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
+        // CHANGES serializes all writers. Publish the buffer barrier first.
+        crate::mip_memo::publishing(SEQ.load(Relaxed).wrapping_add(1), synthetic);
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
         if log.len() == LOG {
             log.pop_front();

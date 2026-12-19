@@ -87,6 +87,7 @@ pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
+mod mip_memo;
 mod drivercache;
 pub mod dxgi;
 pub mod fence;

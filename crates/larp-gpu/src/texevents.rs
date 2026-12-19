@@ -3218,7 +3218,7 @@ pub(crate) fn handle_shows(handle: u64, key: [u32; 14], first: u32, shape: Arc<S
         true
     });
     if replaced {
-        told(handle);
+        crate::descriptor::stage::mip_published(handle);
     }
 }
 
@@ -3252,7 +3252,7 @@ pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
         true
     });
     if made {
-        told(handle);
+        crate::descriptor::stage::mip_published(handle);
     }
 }
 

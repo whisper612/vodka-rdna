@@ -665,6 +665,8 @@ struct Memo {
     slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>)>>,
     /// Slots that hold an answer.
     filled: usize,
+    /// Never reuse a range that could include a synthetic texture handle.
+    overlaps_handles: bool,
     /// The count of changes and the frame the answers were given at.
     seq: u64,
     frame: u64,
@@ -672,6 +674,7 @@ struct Memo {
 
 impl Memo {
     fn clear(&mut self) {
+        self.overlaps_handles = false;
         if self.range_count > 0 {
             for s in &mut self.range_shadows[..self.range_count] {
                 *s = None;
@@ -719,7 +722,12 @@ impl Memo {
         let seq = crate::descriptor::stage::seq();
         let frame = crate::frame::current();
         if seq != self.seq || frame != self.frame {
-            self.clear();
+            let keep = frame == self.frame && !self.overlaps_handles
+                && (self.range_count != 0 || self.filled != 0)
+                && crate::mip_memo::only_mips(self.seq, seq);
+            if !keep {
+                self.clear();
+            }
             self.seq = seq;
             self.frame = frame;
         }
@@ -794,6 +802,7 @@ impl Memo {
             1,
         );
         let (found, from, until, entry_end) = crate::shadow::find_with_span(address, len)?;
+        self.overlaps_handles |= end > crate::mips::HANDLE || entry_end > crate::mips::HANDLE;
         // If `find_with_span` returned a real buffer span (more than this single byte),
         // insert at front of the MRU range array so subsequent offsets in the same buffer hit O(1).
         if until > address.saturating_add(1) {
@@ -3667,8 +3676,27 @@ impl State {
         let at = (list.refresh_key(), crate::descriptor::stage::seq(), crate::frame::current());
         let vertex_key = (at.0, at.1, at.2, slots);
         let index_key = (at.0, at.1, at.2, 0);
-        let vertex_stands = self.input_vertex == Some(vertex_key);
-        let index_stands = !indexed || self.input_index == Some(index_key);
+        // A changed list, frame or layout still requires a full rebind.
+        // On a sequence mismatch also validate the spans of the retained views.
+        let reusable = |old: Option<InputKey>, key: InputKey, index: bool| {
+            old.is_some_and(|prev| {
+                prev.0 == key.0 && prev.2 == key.2 && prev.3 == key.3
+                    && crate::mip_memo::only_mips(prev.1, key.1)
+                    && self.input_copies.iter().all(|(is_index, _, address, len)| {
+                        *is_index != index || crate::mip_memo::buffer_range(*address, *len)
+                    })
+            })
+        };
+        let mut vertex_stands = self.input_vertex == Some(vertex_key);
+        let mut index_stands = !indexed || self.input_index == Some(index_key);
+        if !vertex_stands && slots != 0 && reusable(self.input_vertex, vertex_key, false) {
+            self.input_vertex = Some(vertex_key);
+            vertex_stands = true;
+        }
+        if !index_stands && reusable(self.input_index, index_key, true) {
+            self.input_index = Some(index_key);
+            index_stands = true;
+        }
         // What stands: its copies' use noted. In release builds, non-uploaded
         // copies already had `used_again()` stamped for `at.2` (this frame) on
         // the draw that recorded them and have no open write lock to track.

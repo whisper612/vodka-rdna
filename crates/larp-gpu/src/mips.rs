@@ -264,6 +264,11 @@ fn parts(value: u64) -> Option<(u32, u16)> {
     Some(((value & ((1 << INDEX_BITS) - 1)) as u32, (value >> INDEX_BITS) as u16))
 }
 
+/// Only a well-formed, nonzero generation in the reserved handle namespace.
+pub(crate) fn canonical_handle(value: u64) -> bool {
+    parts(value).is_some_and(|(_, generation)| generation != 0)
+}
+
 /// The bits a view's record carries for `value` (a handle where a view's
 /// address was): a value of another shape is recorded with generation 0,
 /// which no handle has.
