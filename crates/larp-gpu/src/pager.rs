@@ -2080,6 +2080,119 @@ mod tests {
         flag.store(false, Ordering::Release);
     }
 
+    // TestArena cases are serialized. Exercise the same destination callback
+    // used for released blocks, including overlapping registrations.
+    static WRITES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+    fn writes() -> std::sync::MutexGuard<'static, Vec<(usize, usize)>> {
+        WRITES.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn destination_active(at: usize, len: usize) -> bool {
+        writes().iter().any(|&(start, n)| start < at + len && at < start + n)
+    }
+
+    #[test]
+    fn shared_slot_reusable_only_after_last_overlapping_write() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(4, PAGE as u64);
+        let t = Locked::take();
+        let mut locked = state();
+        let st = locked.as_mut().unwrap();
+        for gpu in [false, true] {
+            let a = st.slots(&t, 1, gpu).unwrap();
+            let b = st.slots(&t, 15, gpu).unwrap();
+            assert_eq!(a + SLOT, b);
+            writes().extend([(a, SLOT), (a + SLOT - 1, 1)]);
+            let freed = st.unslot(&t, a, 1, "overlap");
+            assert_eq!((freed.cpu_run, freed.gpu_run), (0, 0));
+            for active in [2, 1, 0] {
+                assert_eq!(writes().len(), active);
+                let got = st.slots(&t, 1, gpu);
+                println!("gpu={gpu} writers={active} reused={}", got == Some(a));
+                assert_eq!(got, (active == 0).then_some(a));
+                assert_eq!(st.counted, PAGE as u64);
+                if active != 0 { writes().remove(0); }
+            }
+            assert!(st.resting_small.is_empty());
+            st.unslot(&t, a, 1, "reused");
+            st.unslot(&t, b, 15, "neighbor");
+            assert_eq!((t.used(), st.counted), (0, 0));
+        }
+    }
+
+    #[test]
+    fn shared_slot_trim_holds_only_touched_slots_and_rejoins_runs() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(2, PAGE as u64);
+        let t = Locked::take();
+        let mut locked = state();
+        let st = locked.as_mut().unwrap();
+        t.set_used(PAGE as u64);
+        let a = st.block(PAGE as u64, Kind::Cpu).unwrap();
+        // Keep 0..4, hold 5 and 6 across a boundary. Slot 4 and 7..16 are free.
+        writes().push((a + 6 * SLOT - 1, 2));
+        let freed = trim(st, &t, a, PAGE as u64, 4);
+        assert_eq!(freed.cpu_run, 9);
+        assert_eq!(st.slots(&t, 9, false), Some(a + 7 * SLOT));
+        assert_eq!(st.slots(&t, 1, false), Some(a + 4 * SLOT));
+        assert_eq!(st.slots(&t, 1, false), None);
+        writes().clear();
+        assert_eq!(st.slots(&t, 2, false), Some(a + 5 * SLOT));
+        st.unslot(&t, a, 16, "after trim");
+        assert_eq!((t.used(), st.counted), (0, 0));
+    }
+
+    #[test]
+    fn shared_slot_last_owner_transfers_the_hold_to_the_whole_page() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _arena = TestArena::open(1, PAGE as u64);
+        let t = Locked::take();
+        let mut locked = state();
+        let st = locked.as_mut().unwrap();
+        let a = st.slots(&t, 1, true).unwrap();
+        let b = st.slots(&t, 1, true).unwrap();
+        writes().push((a, 4));
+        st.unslot(&t, a, 1, "active");
+        st.unslot(&t, b, 1, "last owner");
+        assert!(st.resting_small.is_empty());
+        assert_eq!(st.resting.len(), 1);
+        assert_eq!((t.used(), st.counted), (0, 0));
+        assert!(st.block(PAGE as u64, Kind::Cpu).is_none());
+        assert_eq!(st.slots(&t, 1, false), None);
+        writes().clear();
+        assert_eq!(st.slots(&t, 1, false), Some(a));
+        st.unslot(&t, a, 1, "after completion");
+        assert!(st.resting.is_empty());
+        assert_eq!((t.used(), st.counted), (0, 0));
+    }
+
+    #[test]
+    fn shared_slot_reopen_excludes_intersections_and_restores_buddies() {
+        let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let arena = TestArena::open(4, (4 * PAGE) as u64);
+        let base = arena.base;
+        writes().extend([(base + PAGE - 1, 2), (base + PAGE + SLOT, SLOT)]);
+        // A different arena must not forget registrations at the old addresses.
+        let other = State::at_open(base + 2 * PAGE, 2);
+        assert!(other.inherited.is_empty());
+        let mut st = State::at_open(base, 4);
+        assert_eq!(st.inherited, vec![0, 1]);
+        assert_eq!(st.buddy.take(1), Some(2));
+        assert_eq!(st.buddy.take(0), None);
+        writes().remove(0);
+        st.settle();
+        assert_eq!(st.inherited, vec![1]);
+        assert_eq!(st.buddy.take(0), Some(0));
+        assert_eq!(st.buddy.take(0), None);
+        st.buddy.give(0, 0);
+        st.buddy.give(2, 1);
+        writes().clear();
+        st.settle();
+        assert_eq!(st.buddy.take(2), Some(0));
+        assert_eq!((st.counted, st.kept), (0, 0));
+    }
+
     struct TestArena {
         base: usize,
     }
@@ -2087,6 +2200,7 @@ mod tests {
     impl TestArena {
         fn open(pages: usize, budget: u64) -> Self {
             use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
+            writes().clear();
             TEST_TITLE_LOCK.store(false, Ordering::Release);
             TEST_USED.store(0, Relaxed);
             TEST_BUDGET.store(budget, Relaxed);
@@ -2103,7 +2217,7 @@ mod tests {
                     peak: TEST_PEAK.as_ptr() as usize,
                     categories: TEST_CATEGORIES[0].as_ptr() as usize,
                 },
-                |_, _| false,
+                destination_active,
                 None,
             );
             let len = pages * PAGE;
@@ -2118,6 +2232,7 @@ mod tests {
     impl Drop for TestArena {
         fn drop(&mut self) {
             use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+            writes().clear();
             *state() = None;
             ARENA[0].store(0, Relaxed);
             ARENA[1].store(0, Relaxed);
