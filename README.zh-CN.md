@@ -65,6 +65,7 @@ $env:LARP_PERF_PROFILE = 'smooth-criminal'
 | 上传池 | `LARP_UPLOAD_PREWARM`、`LARP_UPLOAD_ADAPTIVE`、`LARP_UPLOAD_CHUNKED`、`LARP_UPLOAD_EXACT_MAX`、`LARP_UPLOAD_LARGE_RETAIN` |
 | 减少锁竞争与归还描述符槽位 | `LARP_FIRST_SEND_RETRY`、`LARP_SLOT_PACE` |
 | 纹理 | `LARP_MIP_EARLY`、`LARP_MIP_BURST`、`LARP_MIP_REUSE`、`LARP_MIP_TAIL` |
+| 缓冲区查找 | `LARP_MIP_BUFFER_MEMO` 在仅发布纹理 mip 的情况下保留同一帧内的缓冲区查找结果。设为 `0` 可恢复每次变更后重新查找的行为。 |
 | 帧呈现 | 在支持的手动 FSR 2× 路径上使用 `LARP_FG_PACING=adaptive` |
 
 **本分支还提供以下默认值**，预设的两种名称均适用。
@@ -84,7 +85,11 @@ $env:LARP_PERF_PROFILE = 'smooth-criminal'
 
 要恢复单独配置，请从启动器中删除 `LARP_PERF_PROFILE`，或在同一 PowerShell 窗口运行 `Remove-Item Env:LARP_PERF_PROFILE -ErrorAction SilentlyContinue`。修改后请重启运行器。未设置预设或预设名无法识别时，沿用原有默认值和单项设置。
 
-### 基础帧率与帧调度
+#### 本分支的便携版着色器
+
+便携版在 [VODKA v0.6.1 基础包](https://github.com/skuza-oss/vodka/tree/v0.6.1/shaders/replace) 上替换了 [v0.8.0 的 13 个光线查询着色器](https://github.com/skuza-oss/vodka/commit/d6710c42a09ebe1fba92c8f5bb28f292d2231cac)。文件哈希记录在 `scripts/shader-pack.sha256` 和 `scripts/shader-dxr-v080.sha256` 中。通过 Americas Portable 更新运行器即可一并获取，首次启动可能需要重建管线。单独运行依赖下载脚本仍会使用原基础包。
+
+## 基础帧率与帧调度
 
 基础帧率上限在帧生成之前生效。例如，启动前设置 `$env:LARP_FRAME_RATE = '45'`。显式指定的 `play.ps1 -FrameRate` 参数优先。F10 菜单可选 20–60 FPS，步长为 5。临时覆盖结束后仍保留所选上限。选择游戏自身的帧率即可清除上限。
 

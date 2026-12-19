@@ -64,6 +64,7 @@ The short name `smooth` also works. The profile supplies these defaults only for
 | Upload pool | `LARP_UPLOAD_PREWARM`, `LARP_UPLOAD_ADAPTIVE`, `LARP_UPLOAD_CHUNKED`, `LARP_UPLOAD_EXACT_MAX`, `LARP_UPLOAD_LARGE_RETAIN` |
 | Contention and descriptor returns | `LARP_FIRST_SEND_RETRY`, `LARP_SLOT_PACE` |
 | Textures | `LARP_MIP_EARLY`, `LARP_MIP_BURST`, `LARP_MIP_REUSE`, `LARP_MIP_TAIL` |
+| Buffer lookups | `LARP_MIP_BUFFER_MEMO` keeps same-frame buffer lookups across isolated texture mip publications. Set it to `0` to invalidate them on every change. |
 | Presentation | `LARP_FG_PACING=adaptive` on the supported manual FSR 2× path |
 
 **Extra defaults in this fork** apply to both names of the profile.
@@ -82,6 +83,10 @@ Keep `LARP_DATA_DIR`, `LARP_CACHE_DIR` and `LARP_FSR_PATH` local to each install
 **Individual settings win.** For example, add `$env:LARP_MIP_TAIL = '0'` to disable just mip borrowing, or `$env:LARP_FG_PACING = 'default'` to keep the original scheduler. In this profile `LARP_UPLOAD_PREWARM=0` skips startup prewarming even with adaptive refill enabled. Removing an override restores the profile value.
 
 To return to individual settings, remove `LARP_PERF_PROFILE` from the launcher or run `Remove-Item Env:LARP_PERF_PROFILE -ErrorAction SilentlyContinue` in the same PowerShell window. Restart after changes. With no recognized profile, the original defaults and individual flags apply.
+
+### Portable shaders in this fork
+
+The Portable release combines the [VODKA v0.6.1 base pack](https://github.com/skuza-oss/vodka/tree/v0.6.1/shaders/replace) with [13 ray-query shaders from v0.8.0](https://github.com/skuza-oss/vodka/commit/d6710c42a09ebe1fba92c8f5bb28f292d2231cac). The file hashes are pinned in `scripts/shader-pack.sha256` and `scripts/shader-dxr-v080.sha256`. Update the runner in Americas Portable to get both parts together. The first launch may rebuild pipelines. The standalone runtime script still uses the original base pack.
 
 ## Community
 
