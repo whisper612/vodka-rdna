@@ -871,12 +871,15 @@ impl Recording {
                         };
                         self.done.store(true, Release);
                         drop(inner);
+                        // The closed list is already visible to readers of done.
+                        // Wake sleepers before recycling can block on the word
+                        // pool or the last release of a pinned object.
+                        if wake {
+                            self.moved.notify_all();
+                        }
                         give_back(kept);
                         if !refs.is_empty() {
                             release_refs(refs);
-                        }
-                        if wake {
-                            self.moved.notify_all();
                         }
                         let Some(next_chunk) = next_chunk else {
                             return;
@@ -2148,6 +2151,49 @@ mod upload_tests {
         });
         list.thin.closed = true;
         list
+    }
+
+    #[test]
+    fn thin_wake_before_recycling_a_closed_recording() {
+        use super::{CHUNK, CLOSE, Recording, WORDS, held};
+        use std::sync::atomic::Ordering::{AcqRel, Release};
+        use std::time::Duration;
+
+        let rec = Arc::new(Recording::new(0));
+        let mut inner = held(&rec.inner);
+        let back = Box::into_raw(closed_list());
+        inner.back = back as usize;
+        rec.back_ptr.store(inner.back, Release);
+        // Force give_back to use the global pool rather than thread-local storage.
+        let mut words = Vec::with_capacity(16 * CHUNK + 1);
+        words.push(CLOSE);
+        inner.chunks.push_back(words);
+        inner.scheduled = true;
+        rec.handed.store(1, Release);
+        let pool = held(&WORDS);
+        let worker = rec.clone();
+        let translator = std::thread::spawn(move || worker.run());
+        // The worker needs inner, so publication cannot race registration.
+        rec.waiters.fetch_add(1, AcqRel);
+        let (inner, result) = rec.moved
+            .wait_timeout_while(inner, Duration::from_secs(2), |state| !state.closed)
+            .unwrap_or_else(|e| e.into_inner());
+        let published = inner.closed && rec.done() && rec.back_ptr.load(std::sync::atomic::Ordering::Acquire) == back as usize;
+        rec.waiters.fetch_sub(1, Release);
+        drop(inner);
+        drop(pool);
+        let joined = translator.join();
+        // Detach the synthetic list before Recording::drop can add it to BACKS.
+        let mut inner = held(&rec.inner);
+        assert_eq!(inner.back, back as usize);
+        inner.back = 0;
+        rec.back_ptr.store(0, Release);
+        drop(inner);
+        // SAFETY: this test supplied the box, the sole worker has terminated,
+        // and no recording or list pool retains it.
+        unsafe { drop(Box::from_raw(back)) };
+        joined.unwrap();
+        assert!(published && !result.timed_out(), "completion should wake waiters before recycling");
     }
 
     /// A list closed (or never recorded) still gets a block, aligned and
