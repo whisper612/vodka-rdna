@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$ShaderArchive,
+    [Parameter(Mandatory)][string]$DxrArchive,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{12}-[0-9]{14}$')][string]$BuildId,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit
 )
@@ -80,17 +81,44 @@ foreach ($line in Get-Content -LiteralPath $shaderList) {
     $members.Add($name,$sha)
 }
 if (!($members.Keys -match '\.dxil$') -or $members.Count -gt 4096) { throw 'Invalid shader inventory' }
+# Keep the original bindings and all other replacements from the base archive.
+# See skuza-oss/vodka d6710c42. The newer pack also contains unrelated changes.
+$dxrList = Join-Path $root 'scripts/shader-dxr-v080.sha256'
+Assert-CiInput $dxrList
+if ((Get-FileHash -LiteralPath $DxrArchive -Algorithm SHA256).Hash -ne 'A5AFF08C3E97DFF451F5F7031378986EE25431ABC7934E6FCFE13F7D9730C907') {
+    throw 'Unexpected VODKA v0.8.0 archive SHA-256'
+}
+$dxrMembers = @{}
+foreach ($line in Get-Content -LiteralPath $dxrList) {
+    $sha,$name = $line.Trim() -split '\s+',2
+    if ($sha -cnotmatch '^[0-9a-f]{64}$' -or $name -cnotmatch '^[0-9a-f]{16}\.compute\.dxil$' -or
+        !$members.ContainsKey($name) -or $dxrMembers.ContainsKey($name)) {
+        throw 'Invalid or duplicate ray-query replacement pin'
+    }
+    $dxrMembers.Add($name,$sha)
+    $members[$name] = $sha
+}
+if ($dxrMembers.Count -ne 13) { throw 'Incomplete ray-query replacement list' }
 [void][IO.Directory]::CreateDirectory($Output)
 Copy-Item -LiteralPath $exe -Destination (Join-Path $Output 'vodka.exe')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $Output 'Runner-LICENSE.txt')
+$dxr = $null
 $archive = [IO.Compression.ZipFile]::OpenRead($ShaderArchive)
 try {
-    [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry('LICENSE'), (Join-Path $Output 'Shaders-LICENSE.txt'))
+    $dxr = [IO.Compression.ZipFile]::OpenRead($DxrArchive)
+    $licenses = foreach ($source in @($archive,$dxr)) {
+        $reader = [IO.StreamReader]::new($source.GetEntry('LICENSE').Open())
+        try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    $notice = "skuza-oss/vodka v0.6.1 (base shaders)" + [Environment]::NewLine + $licenses[0] +
+        [Environment]::NewLine + "skuza-oss/vodka v0.8.0 (13 ray-query shaders)" + [Environment]::NewLine + $licenses[1]
+    [IO.File]::WriteAllText((Join-Path $Output 'Shaders-LICENSE.txt'),$notice,$utf)
     $zip = [IO.Compression.ZipFile]::Open((Join-Path $Output 'shader-replace.zip'), 'Create')
     try {
         [long]$bytes = 0
         foreach ($name in ($members.Keys | Sort-Object)) {
-            $item = $archive.GetEntry("shader-replace/$name")
+            $source = if ($dxrMembers.ContainsKey($name)) { $dxr } else { $archive }
+            $item = $source.GetEntry("shader-replace/$name")
             if (!$item -or $item.Length -le 0) { throw "Missing shader $name" }
             $bytes += $item.Length
             if ($bytes -gt 256MB) { throw 'Shader set too large' }
@@ -107,7 +135,10 @@ try {
             } finally { $stream.Dispose() }
         }
     } finally { $zip.Dispose() }
-} finally { $archive.Dispose() }
+} finally {
+    if ($dxr) { $dxr.Dispose() }
+    $archive.Dispose()
+}
 [IO.File]::WriteAllText((Join-Path $Output 'runtimes.json'),($groups | ConvertTo-Json -Depth 6),$utf)
 [IO.File]::WriteAllText((Join-Path $Output 'commit.txt'),$Commit,$utf)
 $lines = foreach ($name in 'vodka.exe','shader-replace.zip','runtimes.json','commit.txt','Runner-LICENSE.txt','Shaders-LICENSE.txt') {

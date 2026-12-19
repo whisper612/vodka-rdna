@@ -40,7 +40,9 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.6.1.zip'
           Invoke-WebRequest 'https://github.com/skuza-oss/vodka/releases/download/v0.6.1/vodka-win64.zip' -OutFile $zip
-          & ./.github/scripts/Pack-Portable.ps1 -Repository $env:GITHUB_WORKSPACE -Output "$env:RUNNER_TEMP/portable" -Commit $env:GITHUB_SHA -BuildId $env:VODKA_BUILD_ID -ShaderArchive $zip
+          $dxr = Join-Path $env:RUNNER_TEMP 'vodka-win64-v0.8.0.zip'
+          Invoke-WebRequest 'https://github.com/skuza-oss/vodka/releases/download/v0.8.0/vodka-win64.zip' -OutFile $dxr
+          & ./.github/scripts/Pack-Portable.ps1 -DxrArchive $dxr -Repository $env:GITHUB_WORKSPACE -Output "$env:RUNNER_TEMP/portable" -Commit $env:GITHUB_SHA -BuildId $env:VODKA_BUILD_ID -ShaderArchive $zip
       - name: Store verified build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -88,6 +90,6 @@ jobs:
           if [[ -n "$existing" ]]; then echo "An unfinished draft needs review"; exit 1; fi
           gh release create "$tag" --target "$GITHUB_SHA" --latest \
             --title "Smooth Criminal · ${GITHUB_SHA:0:12}" \
-            --notes "Windows x64. Runner sources https://github.com/$GH_REPO/tree/$GITHUB_SHA and shader sources https://github.com/skuza-oss/vodka/tree/v0.6.1. See attached licenses." \
+            --notes "Windows x64. Runner sources https://github.com/$GH_REPO/tree/$GITHUB_SHA and shader sources https://github.com/skuza-oss/vodka/tree/v0.6.1 with 13 ray-query replacements from https://github.com/skuza-oss/vodka/tree/v0.8.0. See attached licenses." \
             vodka.exe shader-replace.zip runtimes.json commit.txt SHA256SUMS.txt Runner-LICENSE.txt Shaders-LICENSE.txt
 
