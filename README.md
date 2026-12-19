@@ -86,7 +86,7 @@ To return to individual settings, remove `LARP_PERF_PROFILE` from the launcher o
 
 ### Pipeline startup in this fork
 
-With `LARP_PERF_PROFILE=smooth-criminal`, cold startup can overlap CPU preparation of pipeline descriptions, shader translation and disk reads with driver calls. Extra workers share the original driver budget on AMD, including cached loads and retries. The automatic AMD limit is at most 8, and can be lower on machines with less RAM. The startup log reports the worker count and compiler limit separately.
+With `LARP_PERF_PROFILE=smooth-criminal`, cold startup can overlap CPU preparation of pipeline descriptions, shader translation and disk reads with driver calls. Extra workers share the original driver budget on AMD, including cached loads and retries. The automatic AMD worker count is capped at 8 and can be lower on machines with less RAM. When expansion is possible, the same driver limit covers synchronous requests, which take priority over background work. The startup log reports the worker count and compiler limit separately.
 
 On other GPUs a usable warm manifest can temporarily increase the worker count up to the number of logical processors (maximum 24), subject to free RAM and commit. The warm burst ends at the render fence, at the end of startup, or after the ninth uncached attempt. Setting an explicit worker count with `LARP_PIPELINE_WORKERS`, `LARP_PRELOAD_THREADS` or `LARP_PRELOAD_CPU` disables automatic expansion. Leave these unset for automatic AMD protection. The in-game worker policy is unchanged.
 
@@ -131,7 +131,7 @@ VODKA never checked for an AMD card, so none of the workarounds larp's AMD build
   - of those, every pixel goes on past the kill and the killed ones are discarded at the end, so foliage has no stepped outlines against the sky (`LARP_KILLS_GO_ON`, larp #3535; off by default on RX 6000 cards, where `all` turns it on; it also takes a list of shader hashes);
   - plain integer forms in place of bit-field and wide-multiply operations (`LARP_PLAIN_INTS`);
   - 32-lane forms for programs that do not translate for 64 lanes;
-  - at most 8 simultaneous pipeline creations with automatic settings, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
+  - at most 8 pipeline workers making driver calls with automatic settings, and the breakable-glass prepass left out (`LARP_AMD_GLASS_PREPASS=1` makes it).
   Each switch takes `0` or `1`; none changes anything on an NVIDIA card.
 - **View heaps of 1,000,000 views** (`LARP_UNCAPPED_VIEWS=1` for the larger heap). The replacement shaders have that heap's slots built in; with the larger heap on AMD, larp's AMD builds found the world black.
 - **Descriptor slot returns** (optional). Set `LARP_SLOT_PACE=1` before launch to return eligible slots in batches of up to 64. Normal calls share a soft 2 ms budget per frame. A long callback can exceed it. If the frame counter stops, the next eligible call at least 50 ms after exhaustion gets a fresh budget. This does not bypass frame stamps or GPU completion checks. With 32,768 queued slots or a wait of five frames, later calls can process additional batches. This can keep textures alive longer. Use `0` and restart to restore the default. This switch is independent of frame generation.

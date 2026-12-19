@@ -292,12 +292,15 @@ pub fn open(base: usize, len: usize) {
     ARENA[1].store(pages as usize * PAGE, Relaxed);
     {
         let mut current = state();
-        let next = State::at_open(base, pages);
-        // Committed bytes track pages owned by the active allocator only.
-        // Old writes can still own their buffers, but we have not committed
-        // or charged those pages in this generation.
-        COMMITTED.store(0, Relaxed);
-        *current = Some(next);
+        *current = Some(if current.is_some() {
+            // Only a reopen can inherit another generation's destinations.
+            // These pages are not yet owned or charged by the new allocator.
+            COMMITTED.store(0, Relaxed);
+            State::at_open(base, pages)
+        } else {
+            // Do not start the storage scheduler just to query an empty arena.
+            State::new(base, pages)
+        });
     }
     lower_categories();
     elastic_arm(pages as u64 * PAGE as u64);
@@ -2176,7 +2179,9 @@ mod tests {
         // A different arena must not forget registrations at the old addresses.
         let other = State::at_open(base + 2 * PAGE, 2);
         assert!(other.inherited.is_empty());
-        let mut st = State::at_open(base, 4);
+        open(base, 4 * PAGE);
+        let mut current = state();
+        let st = current.as_mut().unwrap();
         assert_eq!(st.inherited, vec![0, 1]);
         assert_eq!(st.buddy.take(1), Some(2));
         assert_eq!(st.buddy.take(0), None);
