@@ -1530,7 +1530,7 @@ static FINISHED: AtomicU64 = AtomicU64::new(0);
 /// One left the queue made.
 fn finished() {
     FINISHED.fetch_add(1, Ordering::Relaxed);
-    if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
+    if WAITING.fetch_sub(1, Ordering::Release) == 1 {
         say_drained();
     }
 }
@@ -1560,19 +1560,30 @@ fn progress() {
     let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(move || {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
-        let mut empty_since: Option<Instant> = None;
+        let mut empty_since: Option<(Instant, u64)> = None;
         let mut shown: Option<(u64, u64)> = None;
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
-            let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
+            let completed = FINISHED.load(Ordering::Relaxed);
+            let made = completed.saturating_sub(batch_from);
             let of = made + waiting;
             let hold = HOLD.load(Ordering::Relaxed);
             if waiting == 0 {
-                let since = *empty_since.get_or_insert_with(Instant::now);
+                // A whole batch can arrive and finish between two polls.
+                if empty_since.is_none_or(|(_, last)| last != completed) {
+                    empty_since = Some((Instant::now(), completed));
+                }
+                let (since, _) = empty_since.unwrap();
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     {
                         let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                        if WAITING.load(Ordering::Acquire) != 0
+                            || FINISHED.load(Ordering::Relaxed) != completed
+                        {
+                            empty_since = None;
+                            continue;
+                        }
                         HOLD.store(false, Ordering::Relaxed);
                         AVAILABLE.notify_all();
                     }

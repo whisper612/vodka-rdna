@@ -85,6 +85,12 @@ $env:LARP_PERF_PROFILE = 'smooth-criminal'
 
 要恢复单独配置，请从启动器中删除 `LARP_PERF_PROFILE`，或在同一 PowerShell 窗口运行 `Remove-Item Env:LARP_PERF_PROFILE -ErrorAction SilentlyContinue`。修改后请重启运行器。未设置预设或预设名无法识别时，沿用原有默认值和单项设置。
 
+### 本分支的管线预热
+
+启用 `LARP_PERF_PROFILE=smooth-criminal` 后，冷启动期间可在驱动创建管线的同时，由其他 CPU 线程准备描述、翻译着色器和读取缓存。在 AMD 显卡上，缓存加载、重试和编译共用原来的并发上限。自动设置最多允许 8 次并发创建，内存较少时上限会更低。启动日志会分别列出工作线程数和驱动并发上限。
+
+其他显卡在预热清单有效且物理内存和系统提交额度充足时，可临时扩展到逻辑处理器数（最多 24 个线程）。进入渲染阶段、启动结束或第 9 次需要无缓存编译时，预热专用线程退出。通过 `LARP_PIPELINE_WORKERS`、`LARP_PRELOAD_THREADS` 或 `LARP_PRELOAD_CPU` 手动指定线程数会禁用自动扩展。建议 AMD 用户保留自动设置。游戏中的线程策略保持不变。
+
 ### 本分支的便携版着色器
 
 便携版在 [VODKA v0.6.1 基础包](https://github.com/skuza-oss/vodka/tree/v0.6.1/shaders/replace) 上替换了 [v0.8.0 的 13 个光线查询着色器](https://github.com/skuza-oss/vodka/commit/d6710c42a09ebe1fba92c8f5bb28f292d2231cac)。文件哈希记录在 `scripts/shader-pack.sha256` 和 `scripts/shader-dxr-v080.sha256` 中。通过 Americas Portable 更新运行器即可一并获取，首次启动可能需要重建管线。单独运行依赖下载脚本仍会使用原基础包。

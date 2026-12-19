@@ -862,15 +862,16 @@ pub(crate) fn pipeline(
     let began = Instant::now();
     let (found, replace) = match read(name) {
         Found::Blob(blob) => {
-            let created = Instant::now();
-            let made = {
+            let (made, elapsed) = {
                 let _slot = super::make::startup::driver_slot(true);
+                let created = Instant::now();
                 let _call = call("load", name);
-                guarded(name, "load", || create(Some(&blob)))
+                let made = guarded(name, "load", || create(Some(&blob)));
+                (made, created.elapsed())
             };
             match made {
                 Ok(pso) => {
-                    COUNTS.with_blob[kind].add(created.elapsed());
+                    COUNTS.with_blob[kind].add(elapsed);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
                     crate::host::trail(|| {
@@ -915,13 +916,14 @@ pub(crate) fn pipeline(
             ("its blob damaged".to_owned(), true)
         }
     };
-    let created = Instant::now();
-    let pso = {
+    let (pso, elapsed) = {
         let _slot = super::make::startup::driver_slot(false);
+        let created = Instant::now();
         let _call = call("make", name);
-        guarded(name, "make", || create(None))?
+        let pso = guarded(name, "make", || create(None))?;
+        (pso, created.elapsed())
     };
-    COUNTS.without[kind].add(created.elapsed());
+    COUNTS.without[kind].add(elapsed);
     MADE.fetch_add(1, Relaxed);
     crate::host::trail(|| {
         format!(
