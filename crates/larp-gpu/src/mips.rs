@@ -364,8 +364,8 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// A bit per completed mip level in each slice.
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -760,7 +760,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -1288,7 +1288,9 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        let layout = shape.layout();
+        let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
+        mark_pieces(&mut c.done, slices, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1355,6 +1357,78 @@ fn small_mip(d: &D3D12_RESOURCE_DESC) -> bool {
 fn early_ceiling(room: Option<u64>) -> u64 {
     // Leave 256 MiB below the target, then allow one more per 512 KiB.
     EARLY_MOST + (room.unwrap_or(0).saturating_sub(256 << 20) >> 19).min(3 * EARLY_MOST)
+}
+
+// Adapted from fantastic-candy and skuzadev (VODKA #2764).
+// Layouts have at most 16 mip levels. Keep a mask of completed title
+// levels per slice, with up to four slices inline. A volume uses slice 0.
+type PieceMasks = smallvec::SmallVec<[u16; 4]>;
+
+fn mark_pieces(done: &mut PieceMasks, slices: u32, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else {
+            continue;
+        };
+        if slice >= slices {
+            continue;
+        }
+        let slice = slice as usize;
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+// The title can request a range extending past the layout. In particular,
+// an exclusive end of 16 must include the top bit without wrapping to 0.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
+    let present: usize = done
+        .iter()
+        .take(slices as usize)
+        .map(|bits| (bits & mask).count_ones() as usize)
+        .sum();
+    expected - present
+}
+
+#[cfg(test)]
+mod piece_mask_tests {
+    use super::*;
+
+    #[test]
+    fn completion_matches_the_set_with_gaps_duplicates_and_invalid_indices() {
+        for slices in [1, 4, 6, 2048] {
+            let mut done = PieceMasks::new();
+            mark_pieces(&mut done, slices, [(0, u32::MAX), (2, slices), (16, 0), (u32::MAX, 0)]);
+            assert!(done.is_empty());
+            let mut set = BTreeSet::new();
+            for s in 0..slices {
+                for level in [0, 3, 3, 15, 11] {
+                    if (s + level) % 3 != 1 {
+                        set.insert((level, s));
+                        mark_pieces(&mut done, slices, [(level, s)]);
+                    }
+                }
+            }
+            for levels in [(0, 16), (0, 0), (15, 16), (3, 7), (15, 4), (16, 16)] {
+                let expected = (levels.0..levels.1)
+                    .flat_map(|l| (0..slices).map(move |s| (l, s)))
+                    .filter(|pair| !set.contains(pair))
+                    .count();
+                assert_eq!(missing_in_range(&done, levels, slices), expected);
+            }
+            mark_pieces(&mut done, slices, (0..slices).map(|s| (15, s)));
+            assert_eq!(missing_in_range(&done, (15, 16), slices), 0);
+            assert_eq!(done.spilled(), slices > 4);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1853,10 +1927,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
