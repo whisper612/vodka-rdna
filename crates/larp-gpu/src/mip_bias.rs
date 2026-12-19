@@ -133,7 +133,8 @@ enum Verdict {
 fn apply(mut desc: D3D12_SAMPLER_DESC, offset: f32) -> (D3D12_SAMPLER_DESC, Verdict) {
     let filter = desc.Filter.0;
     let reduction = (filter >> 7) & 3;
-    let verdict = if reduction == 1 || desc.ComparisonFunc != D3D12_COMPARISON_FUNC_NEVER {
+    // ComparisonFunc is ignored by ordinary D3D12 filters, even ALWAYS.
+    let verdict = if reduction == 1 {
         Verdict::Comparison
     } else if reduction != 0 {
         Verdict::Reduction
@@ -254,6 +255,31 @@ pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_reduction_decides_whether_bias_applies() {
+        for filter in [D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_FILTER_ANISOTROPIC] {
+            for func in 1..=8 {
+                let mut d = desc(|_| {});
+                d.Filter = filter;
+                d.ComparisonFunc = D3D12_COMPARISON_FUNC(func);
+                d.MipLODBias = 0.0;
+                for bias in [-0.5, 0.0, 0.5] {
+                    let (changed, verdict) = apply(d, bias);
+                    assert_eq!(changed.MipLODBias, bias);
+                    assert_eq!(verdict, if bias == 0.0 { Verdict::Same } else { Verdict::Changed });
+                }
+                for (mode, expected) in [(1, Verdict::Comparison), (2, Verdict::Reduction), (3, Verdict::Reduction)] {
+                    d.Filter = D3D12_FILTER(filter.0 | mode << 7);
+                    let (kept, verdict) = apply(d, -0.5);
+                    assert_eq!(kept.MipLODBias, 0.0);
+                    assert_eq!(verdict, expected);
+                }
+            }
+        }
+        let plain = desc(|w| w[16] = 8);
+        assert_eq!(apply(plain, -0.5).1, Verdict::Changed);
+    }
 
     fn desc(words: impl FnOnce(&mut [u32; 27])) -> D3D12_SAMPLER_DESC {
         let mut w = [0u32; 27];

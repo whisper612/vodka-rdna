@@ -10577,10 +10577,7 @@ impl Host {
             static SUBMIT_RANGES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
         }
         let mut lists = SUBMIT_LISTS.take();
-        lists.clear();
-        if lists.capacity() < 2 * runs.len() {
-            lists.reserve(2 * runs.len() - lists.capacity());
-        }
+        prepare_submit_lists(&mut lists, runs.len());
         // Where each run's lists start in `lists`.
         #[cfg(feature = "diagnostics")]
         let mut firsts = (!late && timing()).then(|| Vec::with_capacity(runs.len()));
@@ -17425,9 +17422,35 @@ mod target_views_and_card_before_tests {
     }
 }
 
+// reserve() is relative to len(), which is zero after clear(). A run can
+// contribute a prelude and its own list. This is an estimate, not a limit.
+fn prepare_submit_lists<T>(lists: &mut Vec<T>, runs: usize) {
+    lists.clear();
+    lists.reserve(2 * runs);
+}
+
 #[cfg(test)]
 mod lazy_touch_and_submit_tests {
     use super::*;
+
+    #[test]
+    fn submit_reserves_the_full_estimate_on_reuse() {
+        let mut lists = Vec::with_capacity(8);
+        for runs in [4, 6, 0, 1, 17, 16, 33] {
+            let old = lists.capacity();
+            prepare_submit_lists(&mut lists, runs);
+            assert!(lists.is_empty());
+            let reserved = lists.capacity();
+            assert!(reserved >= runs * 2);
+            if old >= runs * 2 {
+                assert_eq!(reserved, old);
+            }
+            for i in 0..runs * 2 {
+                lists.push(i);
+                assert_eq!(lists.capacity(), reserved);
+            }
+        }
+    }
     use std::sync::atomic::AtomicUsize;
 
     #[test]
