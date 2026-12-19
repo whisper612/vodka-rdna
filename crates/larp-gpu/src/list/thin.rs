@@ -2175,9 +2175,16 @@ mod upload_tests {
         let translator = std::thread::spawn(move || worker.run());
         // The worker needs inner, so publication cannot race registration.
         rec.waiters.fetch_add(1, AcqRel);
-        let (inner, result) = rec.moved
-            .wait_timeout_while(inner, Duration::from_secs(2), |state| !state.closed)
-            .unwrap_or_else(|e| e.into_inner());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        // Inspect the timeout itself: the predicate can be true even when
+        // a missed notification leaves us waiting for the entire deadline.
+        let notified = loop {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else { break false };
+            let (next, result) = rec.moved.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner());
+            inner = next;
+            if result.timed_out() { break false; }
+            if inner.closed { break true; }
+        };
         let published = inner.closed && rec.done() && rec.back_ptr.load(std::sync::atomic::Ordering::Acquire) == back as usize;
         rec.waiters.fetch_sub(1, Release);
         drop(inner);
@@ -2193,7 +2200,7 @@ mod upload_tests {
         // and no recording or list pool retains it.
         unsafe { drop(Box::from_raw(back)) };
         joined.unwrap();
-        assert!(published && !result.timed_out(), "completion should wake waiters before recycling");
+        assert!(published && notified, "completion should wake waiters before recycling");
     }
 
     /// A list closed (or never recorded) still gets a block, aligned and
