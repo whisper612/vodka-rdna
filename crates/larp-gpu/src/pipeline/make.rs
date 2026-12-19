@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+pub(super) mod startup;
+
 /// Startup preload priority tiers for graphics pipelines kept resident in RAM.
 const TIER_NONE: u8 = 0;
 /// Previously drawn in an earlier session (`drawn-pipelines.txt`), bake, or cull.
@@ -1361,6 +1363,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     START.call_once(|| {
         if lazy {
             HOLD.store(true, Ordering::Relaxed);
+            startup::manifest_ready(false);
             LISTED_QUEUED.store(true, Ordering::Relaxed);
             tracing::info!(drawn = prior_draws().len(), "pipelines: selective startup for lazy compilation");
             progress();
@@ -1409,7 +1412,7 @@ fn listed() {
         let began = Instant::now();
         // Before any listed pipeline is queued: those it names with a blob on
         // disk are passed over undescribed (`Pending::make`).
-        super::manifest::load();
+        startup::manifest_ready(super::manifest::load());
         let list = super::created::list();
         let mut containers = super::created::containers();
         let with_variant = super::created::quads();
@@ -1501,8 +1504,11 @@ pub fn wait_until_all_made() {
     let began = Instant::now();
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
-    AT_PHASES.store(true, Ordering::Relaxed);
-    AVAILABLE.notify_all();
+    {
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        AT_PHASES.store(true, Ordering::Relaxed);
+        AVAILABLE.notify_all();
+    }
     sync_driver_compiler_priority(true);
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
@@ -1564,8 +1570,11 @@ fn progress() {
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
-                    HOLD.store(false, Ordering::Relaxed);
-                    AVAILABLE.notify_all();
+                    {
+                        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                        HOLD.store(false, Ordering::Relaxed);
+                        AVAILABLE.notify_all();
+                    }
                     sync_driver_compiler_priority(false);
                     tracing::info!(
                         made,
@@ -1600,6 +1609,7 @@ fn progress() {
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         HOLD.store(false, Ordering::Relaxed);
         AVAILABLE.notify_all();
     }
@@ -1880,12 +1890,12 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
     index >= steady && !holding
 }
 
-fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
+fn next(worker: usize, steady: usize, role: startup::Role) -> Option<Arc<Pending>> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
     let req_cap = in_world_requested_cap();
     loop {
-        if leaves(worker, steady, startup_active()) {
+        if leaves(worker, steady, startup_active()) || role.retire() {
             queue.done(worker);
             return None;
         }
@@ -2039,10 +2049,10 @@ fn hold_workers_for(cpu: &larp_core::cpu::Tuning, ram_gib: Option<u64>) -> usize
     cpu.compile_burst.min(memory_cap(ram_gib)).max(default_workers_for(cpu, ram_gib))
 }
 
-/// How many workers make pipelines: returns `(steady, while_held)`.
+/// Size the steady and startup pools, preserving explicit worker counts.
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
-fn worker_count() -> (usize, usize) {
+fn worker_count() -> startup::Pool {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
     let env_val = std::env::var("LARP_PIPELINE_WORKERS")
@@ -2065,14 +2075,22 @@ fn worker_count() -> (usize, usize) {
         }
     };
     // AMD's compiler (`amdxc64`) crashed with more at once (larp #208).
-    if asked.is_none() && larp_shader::emit::host_is_amd() {
+    let amd = larp_shader::emit::host_is_amd();
+    if asked.is_none() && amd {
         (steady, while_held) = (steady.min(8), while_held.min(8));
     }
     let workers = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
         .ok().and_then(|n| n.trim().parse::<usize>().ok())
         .map_or(steady, |n| n.clamp(1, while_held.max(1)));
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
-    (workers, while_held)
+    startup::Pool {
+        steady: workers,
+        held: while_held,
+        logical,
+        automatic: asked.is_none(),
+        amd,
+        smooth: std::env::var("LARP_PERF_PROFILE").is_ok_and(|s| larp_core::profile::is_smooth(&s)),
+    }
 }
 
 /// Tightest of Windows virtual commit headroom (`ullAvailPageFile`) and
@@ -2393,59 +2411,71 @@ fn sync_driver_compiler_priority(bulk: bool) {
     }
 }
 
-/// Starts the workers ([`worker_count`]) on first use.
+/// Starts the workers on first use. A failed spawn disables the optional burst.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
-        let mut running = false;
-        let (steady, while_held) = worker_count();
-        for i in 0..while_held {
-            let spawned = std::thread::Builder::new()
-                .name(format!("larp-pipelines-{i}"))
-                .spawn(move || {
-                    crate::host::disable_thread_power_throttling();
-                    // Its blobs wait for room in the writers' queue; a
-                    // title thread's do not (`super::blobs::queue`).
-                    super::blobs::waits_for_room();
-                    let mut current_bulk = None;
-                    sync_worker_priority(bulk_building(), &mut current_bulk);
-                    loop {
-                        if leaves(i, steady, startup_active()) {
-                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        }
-                        let bulk = bulk_building();
-                        sync_worker_priority(bulk, &mut current_bulk);
-                        if !bulk {
-                            sync_driver_compiler_priority(false);
-                        } else {
-                            wait_for_commit_headroom(i);
-                        }
-                        let asked = Instant::now();
-                        let Some(p) = next(i, steady) else {
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        };
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
-                    }
-                });
-            if let Err(e) = spawned {
-                tracing::warn!(error = %e, "host pipeline workers: one not started");
-            } else {
-                WORKERS.fetch_add(1, Ordering::Relaxed);
-                running = true;
+        let pool = worker_count();
+        startup::install(pool);
+        let mut started = 0;
+        for i in 0..pool.held {
+            if spawn_worker(i, pool.steady, startup::Role::Base) {
+                started += 1;
             }
         }
-        running
+        if started == pool.held {
+            startup::pool_ready(pool);
+        }
+        started != 0
     })
+}
+
+fn spawn_worker(i: usize, steady: usize, role: startup::Role) -> bool {
+    // Count before spawning. A short-lived worker can exit before spawn returns.
+    WORKERS.fetch_add(1, Ordering::Relaxed);
+    let helper = role.enter();
+    let spawned = std::thread::Builder::new()
+        .name(format!("larp-pipelines-{i}"))
+        .spawn(move || {
+            let _helper = helper;
+            crate::host::disable_thread_power_throttling();
+            super::blobs::waits_for_room();
+            let mut current_bulk = None;
+            sync_worker_priority(bulk_building(), &mut current_bulk);
+            loop {
+                if leaves(i, steady, startup_active()) || role.retire() {
+                    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                    WORKERS.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                }
+                let bulk = bulk_building();
+                sync_worker_priority(bulk, &mut current_bulk);
+                if !bulk {
+                    sync_driver_compiler_priority(false);
+                } else {
+                    wait_for_commit_headroom(i);
+                }
+                let asked = Instant::now();
+                let Some(p) = next(i, steady, role) else {
+                    WORKERS.fetch_sub(1, Ordering::Relaxed);
+                    return;
+                };
+                let began = Instant::now();
+                BUSY.fetch_add(1, Ordering::Relaxed);
+                p.make();
+                BUSY.fetch_sub(1, Ordering::Relaxed);
+                let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+                WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+                WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+                finished();
+            }
+        });
+    if let Err(e) = spawned {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+        tracing::warn!(error = %e, "host pipeline workers: one not started");
+        return false;
+    }
+    true
 }
 
 /// The workers' time since the start, in ns: waiting for a pipeline to

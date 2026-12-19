@@ -74,6 +74,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_BG_ECORES",
     "LARP_PIPELINE_BANNER",
     "LARP_IN_WORLD_PIPELINE_WORKERS",
+    "LARP_PIPELINE_WORKERS",
     "LARP_HITCH_MS",
     "LARP_RR_PREWARM_SR",
     "LARP_PRELOAD",
@@ -233,21 +234,22 @@ fn state(loaded: &Loaded) -> std::sync::MutexGuard<'_, State> {
 /// Reads the manifest of this build, if it is on (`make::listed`, before
 /// the listed pipelines are queued; until then every pipeline is made as
 /// without one). Hashes the executable, on the calling thread.
-pub(crate) fn load() {
+/// Returns whether a nonempty manifest is usable for startup skips.
+pub(crate) fn load() -> bool {
     if MANIFEST.get().is_some() {
-        return;
+        return false;
     }
     let mode = parse_mode(std::env::var_os("LARP_WARM_MANIFEST").as_deref());
     if mode == Mode::Off {
         tracing::info!("pipeline warm manifest: off (LARP_WARM_MANIFEST)");
-        return;
+        return false;
     }
     let Some(dir) = super::blobs::entries_dir() else {
         tracing::debug!("pipeline warm manifest: off, the pipelines' blobs are not kept on disk");
-        return;
+        return false;
     };
     let began = std::time::Instant::now();
-    let Some(identity) = identity_now(dir) else { return };
+    let Some(identity) = identity_now(dir) else { return false };
     let path = dir.join(FILE);
     let (entries, found) = match std::fs::read(&path) {
         Ok(bytes) => match decode(&bytes, &identity) {
@@ -263,7 +265,7 @@ pub(crate) fn load() {
     let count = entries.len();
     let loaded = Loaded { mode, path, identity, state: Mutex::new(State { entries, dirty: false }) };
     if MANIFEST.set(loaded).is_err() {
-        return;
+        return false;
     }
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
@@ -276,6 +278,7 @@ pub(crate) fn load() {
     } else {
         tracing::debug!(file = found, ?mode, ms, "pipeline warm manifest: no entries");
     }
+    mode == Mode::On && count != 0
 }
 
 /// The mode of a loaded manifest; [`Mode::Off`] without one.
@@ -735,6 +738,16 @@ mod tests {
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
         assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+    }
+
+    #[test]
+    fn worker_counts_preserve_the_warm_manifest() {
+        for name in [
+            "LARP_PIPELINE_WORKERS", "LARP_PRELOAD_THREADS", "LARP_PRELOAD_CPU",
+            "LARP_IN_WORLD_PIPELINE_WORKERS",
+        ] {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
     }
 
     #[test]

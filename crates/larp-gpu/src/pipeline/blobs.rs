@@ -864,6 +864,7 @@ pub(crate) fn pipeline(
         Found::Blob(blob) => {
             let created = Instant::now();
             let made = {
+                let _slot = super::make::startup::driver_slot(true);
                 let _call = call("load", name);
                 guarded(name, "load", || create(Some(&blob)))
             };
@@ -916,6 +917,7 @@ pub(crate) fn pipeline(
     };
     let created = Instant::now();
     let pso = {
+        let _slot = super::make::startup::driver_slot(false);
         let _call = call("make", name);
         guarded(name, "make", || create(None))?
     };
