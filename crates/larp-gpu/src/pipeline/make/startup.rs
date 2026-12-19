@@ -190,7 +190,7 @@ pub(super) fn install(pool: Pool) {
 
 // Keep the permit entirely inside one call, including on an error or SEH
 // refusal. In particular a rejected blob releases it before the uncached retry.
-pub(in crate::pipeline) fn driver_slot(cached: bool) -> Option<Permit<'static>> {
+pub(in crate::pipeline) fn driver_slot(cached: bool, worker: bool) -> Option<Permit<'static>> {
     let limit = LIMIT.get()?;
     if !super::startup_active() && HELPERS.load(Ordering::Acquire) == 0 {
         return None;
@@ -200,12 +200,17 @@ pub(in crate::pipeline) fn driver_slot(cached: bool) -> Option<Permit<'static>> 
         let _queue = super::QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         super::AVAILABLE.notify_all();
     }
-    limit.enter(cached)
+    limit.enter(cached, worker)
+}
+
+struct Capacity {
+    free: usize,
+    urgent: usize,
 }
 
 struct DriverLimit {
     amd: bool,
-    free: Mutex<usize>,
+    slots: Mutex<Capacity>,
     room: Condvar,
 }
 
@@ -213,21 +218,31 @@ impl DriverLimit {
     fn new(count: usize, amd: bool) -> Self {
         Self {
             amd,
-            free: Mutex::new(count),
+            slots: Mutex::new(Capacity {
+                free: count,
+                urgent: 0,
+            }),
             room: Condvar::new(),
         }
     }
 
-    fn enter(&self, cached: bool) -> Option<Permit<'_>> {
-        if cached && !self.amd {
+    fn enter(&self, cached: bool, worker: bool) -> Option<Permit<'_>> {
+        if !self.amd && (cached || !worker) {
             return None;
         }
-        let free = self.free.lock().unwrap_or_else(|e| e.into_inner());
-        let mut free = self
-            .room
-            .wait_while(free, |n| *n == 0)
-            .unwrap_or_else(|e| e.into_inner());
-        *free -= 1;
+        // Synchronous requests (make_here) get the next available slot,
+        // even with a backlog of workers preparing speculative pipelines.
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if !worker {
+            slots.urgent += 1;
+        }
+        while slots.free == 0 || (worker && slots.urgent != 0) {
+            slots = self.room.wait(slots).unwrap_or_else(|e| e.into_inner());
+        }
+        if !worker {
+            slots.urgent -= 1;
+        }
+        slots.free -= 1;
         Some(Permit(self))
     }
 }
@@ -236,8 +251,13 @@ pub(in crate::pipeline) struct Permit<'a>(&'a DriverLimit);
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *self.0.free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        self.0.room.notify_one();
+        let mut slots = self.0.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.free += 1;
+        if slots.urgent != 0 {
+            self.0.room.notify_all();
+        } else {
+            self.0.room.notify_one();
+        }
     }
 }
 
@@ -380,7 +400,9 @@ mod tests {
                     prepared.wait();
                     for pass in 0..=id % 2 {
                         let cached = id % 2 == 1 && pass == 0;
-                        let _permit = gate.enter(cached).expect("AMD also limits cached loads");
+                        let _permit = gate
+                            .enter(cached, true)
+                            .expect("AMD also limits cached loads");
                         let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                         peak.fetch_max(now, Ordering::SeqCst);
                         calls.fetch_add(1, Ordering::SeqCst);
@@ -392,7 +414,7 @@ mod tests {
         });
         let max = peak.load(Ordering::SeqCst);
         assert!((1..=RDNA.held).contains(&max));
-        assert_eq!(*gate.free.lock().unwrap(), RDNA.held);
+        assert_eq!(gate.slots.lock().unwrap().free, RDNA.held);
         assert_eq!(calls.load(Ordering::SeqCst), workers + workers / 2);
         println!(
             "preparation={workers} driver_peak={max} jobs_with_retry={}",
@@ -401,15 +423,43 @@ mod tests {
     }
 
     #[test]
-    fn only_non_amd_cache_loads_bypass_the_driver_budget() {
+    fn synchronous_request_takes_the_next_available_amd_slot() {
+        let gate = DriverLimit::new(1, true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            let held = gate.enter(false, true).unwrap();
+            let bg = tx.clone();
+            let shared = &gate;
+            scope.spawn(move || {
+                let _p = shared.enter(false, true).unwrap();
+                bg.send("worker").unwrap();
+            });
+            scope.spawn(move || {
+                let _p = shared.enter(true, false).unwrap();
+                tx.send("urgent").unwrap();
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while gate.slots.lock().unwrap().urgent == 0 {
+                assert!(std::time::Instant::now() < deadline);
+                thread::yield_now();
+            }
+            drop(held);
+        });
+        assert_eq!(rx.recv().unwrap(), "urgent");
+        assert_eq!(rx.recv().unwrap(), "worker");
+    }
+
+    #[test]
+    fn non_amd_cache_loads_and_title_calls_keep_their_previous_path() {
         let gate = DriverLimit::new(1, false);
-        assert!(gate.enter(true).is_none());
+        assert!(gate.enter(true, true).is_none());
+        assert!(gate.enter(false, false).is_none());
         let attempt = || -> Result<(), ()> {
-            let _slot = gate.enter(false).unwrap();
-            assert_eq!(*gate.free.lock().unwrap(), 0);
+            let _slot = gate.enter(false, true).unwrap();
+            assert_eq!(gate.slots.lock().unwrap().free, 0);
             Err(())
         };
         assert_eq!(attempt(), Err(()));
-        assert_eq!(*gate.free.lock().unwrap(), 1);
+        assert_eq!(gate.slots.lock().unwrap().free, 1);
     }
 }

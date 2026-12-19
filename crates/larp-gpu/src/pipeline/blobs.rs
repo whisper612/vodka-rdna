@@ -863,7 +863,7 @@ pub(crate) fn pipeline(
     let (found, replace) = match read(name) {
         Found::Blob(blob) => {
             let (made, elapsed) = {
-                let _slot = super::make::startup::driver_slot(true);
+                let _slot = super::make::startup::driver_slot(true, WAITS_FOR_ROOM.get());
                 let created = Instant::now();
                 let _call = call("load", name);
                 let made = guarded(name, "load", || create(Some(&blob)));
@@ -917,7 +917,7 @@ pub(crate) fn pipeline(
         }
     };
     let (pso, elapsed) = {
-        let _slot = super::make::startup::driver_slot(false);
+        let _slot = super::make::startup::driver_slot(false, WAITS_FOR_ROOM.get());
         let created = Instant::now();
         let _call = call("make", name);
         let pso = guarded(name, "make", || create(None))?;
